@@ -20,11 +20,49 @@ struct RenderView: View {
     @Environment(\.liveCodeSession) private var liveCodeSession
     @StateObject private var rendererState = RendererState()
     @StateObject private var geometryVM = SceneGeometryViewModel()
-    @State private var resolutionMode: ResolutionMode = .fixed
-    @State private var resolution: CGSize = CGSize(width: 1000, height: 1000) // Default resolution
+    @State private var viewport: RenderViewportMetrics?
+    @State private var viewSize: CGSize = .zero
     @State private var renderPoints: Bool = false
     @State private var renderLines: Bool = false
+
+    /// Window size when locked to a fixed resolution (nil = freely resizable).
+    private var lockedLayout: (size: CGSize, scale: CGFloat)? {
+        guard renderConfigs.lockWindowToResolution,
+              let pixelSize = renderConfigs.fixedRenderPixelSize,
+              let viewport else { return nil }
+        return RenderResolution.lockedContentSize(pixelSize: pixelSize,
+                                                  backingScale: viewport.backingScale,
+                                                  maxContentSize: viewport.maxContentSize)
+    }
+
+    private var statusKey: String {
+        switch codeOverlayRole {
+        case .editor: return "Main"
+        case .mirror: return "Secondary"
+        case .none: return "Render"
+        }
+    }
+
+    /// e.g. "2048×2048 px fixed, shown at 50%".
+    private var resolutionStatus: String {
+        let scale = viewport?.backingScale ?? 1
+        guard let pixelSize = renderConfigs.fixedRenderPixelSize else {
+            return "\(Int(viewSize.width * scale))×\(Int(viewSize.height * scale)) px (window)"
+        }
+        let size = "\(Int(pixelSize.width))×\(Int(pixelSize.height)) px"
+        let shown = RenderResolution.aspectFitRect(content: pixelSize, in: viewSize).width * scale / pixelSize.width
+        let percent = "\(Int((shown * 100).rounded()))%"
+        if renderConfigs.lockWindowToResolution {
+            if let lockedLayout, lockedLayout.scale < 0.999 {
+                return "\(size) locked, shown at \(percent): 1:1 does not fit on this screen"
+            }
+            return "\(size) locked, shown at \(percent)"
+        }
+        return "\(size) fixed, shown at \(percent)"
+    }
+
     var body: some View {
+        let locked = lockedLayout
         ZStack(alignment: .topLeading) {
             MetalView(
                 rendererState: rendererState,
@@ -33,14 +71,21 @@ struct RenderView: View {
                 videoStreamManager: videoStreamManager,
                 bandFieldManager: bandFieldManager,
                 liveCodeOverlayState: liveCodeSession?.overlayState,
-                resolutionMode: $resolutionMode,
-                resolution: $resolution
-            ).frame(minWidth: 300, minHeight: 300)
+                sizing: DrawableSizing(fixedPixelSize: renderConfigs.fixedRenderPixelSize,
+                                       filter: renderConfigs.renderScalingFilter),
+                onViewportChange: { viewport = $0 }
+            )
+            .frame(minWidth: locked == nil ? 300 : nil, minHeight: locked == nil ? 300 : nil)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
 
 
             if renderConfigs.showSquareBounds {
                 GeometryReader { geometry in
-                    let size = min(geometry.size.width, geometry.size.height)
+                    // Inside the rendered image, not the bars around a fixed resolution.
+                    let image = renderConfigs.fixedRenderPixelSize.map {
+                        RenderResolution.aspectFitRect(content: $0, in: geometry.size).size
+                    } ?? geometry.size
+                    let size = min(image.width, image.height)
                     Rectangle()
                         .stroke(Color.yellow, lineWidth: 1)
                         .frame(width: size, height: size)
@@ -56,6 +101,7 @@ struct RenderView: View {
                         Text("\(currentScene.name)").fontWeight(.bold)
                     }
                     Text("geometries count: \(geometryVM.geometries.count)")
+                    Text("resolution: \(resolutionStatus)")
 
 
                     FrameMetricsView(
@@ -92,8 +138,13 @@ struct RenderView: View {
                     .allowsHitTesting(false)
             }
         }
+        .frame(width: locked?.size.width, height: locked?.size.height)
         .font(myFont)
         .onAppear { geometryVM.bind(to: currentScene) }
+        .onChange(of: resolutionStatus, initial: true) { _, status in
+            renderConfigs.resolutionStatus[statusKey] = status
+        }
+        .onDisappear { renderConfigs.resolutionStatus[statusKey] = nil }
         .onChange(of: ObjectIdentifier(currentScene)) { _, _ in
             geometryVM.bind(to: currentScene)
         }

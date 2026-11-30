@@ -47,6 +47,25 @@ class RenderConfigurations: ObservableObject {
 
     @Published var showSquareBounds: Bool = false
 
+    // MARK: Render resolution (applies to every render view, and so to the Syphon output)
+    /// `.dynamic` renders at the view's pixel size; `.fixed` at `renderPixelWidth` x `renderPixelHeight`,
+    /// scaled into the view with the aspect ratio kept.
+    @Published var resolutionMode: ResolutionMode = .dynamic
+    @Published var renderPixelWidth: Int = 2048
+    @Published var renderPixelHeight: Int = 2048
+    /// Fixed mode only: size the render windows so one render pixel is one display pixel.
+    @Published var lockWindowToResolution: Bool = false
+    @Published var renderScalingFilter: RenderScalingFilter = .smooth
+    /// Per render window ("Main", "Secondary"): how the render is currently displayed.
+    @Published var resolutionStatus: [String: String] = [:]
+
+    /// The fixed drawable size, or nil when rendering at the view's size.
+    var fixedRenderPixelSize: CGSize? {
+        guard resolutionMode == .fixed else { return nil }
+        return CGSize(width: RenderResolution.clampPixels(renderPixelWidth),
+                      height: RenderResolution.clampPixels(renderPixelHeight))
+    }
+
     /// Small white plot in the top right corner of the main render view: the audio envelope
     /// curve with the live input -> output level. Screen only, not part of the Syphon output.
     @Published var showAudioEnvelopePreview: Bool = false

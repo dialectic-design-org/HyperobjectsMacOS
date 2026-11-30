@@ -149,7 +149,7 @@ class MetalRenderer {
     var lineRenderTextureB: MTLTexture!
     var bandFieldTexture: MTLTexture!
     var bandFieldBandBuffer: MTLBuffer!
-    let maxViewSize = 4096 * 2
+    let maxViewSize = RenderResolution.maxPixels
 
     // DYNAMIC BUFFER SIZING
     private var lineCount: Int = 10000

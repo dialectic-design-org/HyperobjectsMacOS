@@ -62,6 +62,8 @@ struct RenderConfigurationsView: View {
                 }
 
                 Divider()
+                RenderResolutionSettingsView()
+                Divider()
                 LiveCodeSettingsView()
                 Divider()
                 
@@ -268,6 +270,71 @@ struct RenderConfigurationsView: View {
         renderConfigurations.chromaticAberrationReferenceWavelength = refWavelength
         renderConfigurations.chromaticAberrationRadialPower = power
         renderConfigurations.chromaticAberrationUseRadialMode = true
+    }
+}
+
+/// Render resolution: follow the window, or a fixed pixel size (also the Syphon output size).
+private struct RenderResolutionSettingsView: View {
+    @EnvironmentObject var renderConfigurations: RenderConfigurations
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Resolution").font(.headline)
+
+            Picker("Render size", selection: $renderConfigurations.resolutionMode) {
+                Text("Match window").tag(ResolutionMode.dynamic)
+                Text("Fixed pixels").tag(ResolutionMode.fixed)
+            }
+            .pickerStyle(.segmented)
+
+            if renderConfigurations.resolutionMode == .fixed {
+                HStack {
+                    TextField("Width", value: clamped(\.renderPixelWidth), format: .number.grouping(.never))
+                        .frame(width: 70)
+                    Text("×")
+                    TextField("Height", value: clamped(\.renderPixelHeight), format: .number.grouping(.never))
+                        .frame(width: 70)
+                    Text("px")
+                    Button("Swap") {
+                        let width = renderConfigurations.renderPixelWidth
+                        renderConfigurations.renderPixelWidth = renderConfigurations.renderPixelHeight
+                        renderConfigurations.renderPixelHeight = width
+                    }
+                }
+                .textFieldStyle(.roundedBorder)
+
+                WrappingHStack(spacing: 4, lineSpacing: 4) {
+                    ForEach(RenderResolution.presets) { preset in
+                        Button(preset.label) {
+                            renderConfigurations.renderPixelWidth = preset.width
+                            renderConfigurations.renderPixelHeight = preset.height
+                        }
+                    }
+                }
+
+                Toggle("Lock window to resolution (1:1 pixels)", isOn: $renderConfigurations.lockWindowToResolution)
+
+                Picker("Scaling filter", selection: $renderConfigurations.renderScalingFilter) {
+                    ForEach(RenderScalingFilter.allCases) { filter in
+                        Text(filter.rawValue).tag(filter)
+                    }
+                }
+            }
+
+            ForEach(renderConfigurations.resolutionStatus.keys.sorted(), id: \.self) { window in
+                Text("\(window): \(renderConfigurations.resolutionStatus[window] ?? "")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Binding that keeps the value within the renderer's supported size.
+    private func clamped(_ keyPath: ReferenceWritableKeyPath<RenderConfigurations, Int>) -> Binding<Int> {
+        Binding(
+            get: { renderConfigurations[keyPath: keyPath] },
+            set: { renderConfigurations[keyPath: keyPath] = RenderResolution.clampPixels($0) }
+        )
     }
 }
 

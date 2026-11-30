@@ -214,6 +214,9 @@ struct HyperobjectsMacOSApp: App {
                     jsTimer = nil
                 }
         }// Open it explicitly at launch (and keep a menu command for manual reopen)
+        // Window size follows the content's min/max, so a render view locked to a fixed
+        // resolution resizes and locks its window (unlocked it only has a minimum).
+        .windowResizability(.contentSize)
         .commands {
             OpenMainWindowCommand()
             LiveCodeCommands(session: liveCodeSession, renderConfigs: renderConfigurations)
@@ -230,6 +233,7 @@ struct HyperobjectsMacOSApp: App {
                                                .environmentObject(bandFieldManager)
                                                .environment(\.liveCodeSession, liveCodeSession)
         }
+        .windowResizability(.contentSize)
         
         Window("\(sceneInputsWindowConfig.title) (scene: \(sceneManager.currentScene.name))", id: sceneInputsWindowConfig.id) {
             sceneInputsWindowConfig.content.environmentObject(sceneManager.currentScene)
