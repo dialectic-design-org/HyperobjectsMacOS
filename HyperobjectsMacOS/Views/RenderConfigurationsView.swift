@@ -64,6 +64,8 @@ struct RenderConfigurationsView: View {
                 Divider()
                 RenderResolutionSettingsView()
                 Divider()
+                RecordingControlsView()
+                Divider()
                 LiveCodeSettingsView()
                 Divider()
                 

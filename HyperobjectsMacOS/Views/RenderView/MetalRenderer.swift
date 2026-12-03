@@ -177,6 +177,10 @@ class MetalRenderer {
     // Video streaming (Syphon / NDI)
     var videoStreamManager: VideoStreamManager?
 
+    // Recording: every finished frame is offered to the recorder, tagged with this view's source.
+    var recorder: RenderRecorder?
+    var recordingSource: RecordingSource?
+
     // Live-code overlay (burned-in mode): snapshot written on main, read here.
     var liveCodeOverlayState: LiveCodeOverlayState?
     private lazy var codeOverlayRasterizer = LiveCodeOverlayRasterizer(device: device)
@@ -1039,6 +1043,9 @@ class MetalRenderer {
 
         // Publish frame to Syphon/NDI before presenting
         videoStreamManager?.publishFrame(commandBuffer: commandBuffer, sourceTexture: drawable.texture)
+        if let recorder, let recordingSource {
+            recorder.renderedFrame(source: recordingSource, texture: drawable.texture, commandBuffer: commandBuffer)
+        }
 
         rendererState?.publishRenderMetrics(
             bandPrepMs: bandPrepMs,

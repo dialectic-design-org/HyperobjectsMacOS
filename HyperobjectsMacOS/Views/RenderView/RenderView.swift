@@ -18,6 +18,7 @@ struct RenderView: View {
     // Plain environment reference (not @EnvironmentObject), so keystrokes in the editor don't
     // re-run RenderView.body; only LiveCodeOverlay observes the session. nil = no overlay.
     @Environment(\.liveCodeSession) private var liveCodeSession
+    @Environment(\.renderRecorder) private var recorder
     @StateObject private var rendererState = RendererState()
     @StateObject private var geometryVM = SceneGeometryViewModel()
     @State private var viewport: RenderViewportMetrics?
@@ -33,6 +34,14 @@ struct RenderView: View {
         return RenderResolution.lockedContentSize(pixelSize: pixelSize,
                                                   backingScale: viewport.backingScale,
                                                   maxContentSize: viewport.maxContentSize)
+    }
+
+    private var recordingSource: RecordingSource? {
+        switch codeOverlayRole {
+        case .editor: return .main
+        case .mirror: return .secondary
+        case .none: return nil
+        }
     }
 
     private var statusKey: String {
@@ -73,7 +82,9 @@ struct RenderView: View {
                 liveCodeOverlayState: liveCodeSession?.overlayState,
                 sizing: DrawableSizing(fixedPixelSize: renderConfigs.fixedRenderPixelSize,
                                        filter: renderConfigs.renderScalingFilter),
-                onViewportChange: { viewport = $0 }
+                onViewportChange: { viewport = $0 },
+                recorder: recorder,
+                recordingSource: recordingSource
             )
             .frame(minWidth: locked == nil ? 300 : nil, minHeight: locked == nil ? 300 : nil)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
@@ -125,6 +136,14 @@ struct RenderView: View {
                         inputReadout: renderConfigs.showCodeInputReadout
                     )
                 )
+            }
+
+            // Recording indicator: main window only, screen only (never in the recording).
+            if let recorder, codeOverlayRole == .editor {
+                RecordingIndicator(recorder: recorder)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .allowsHitTesting(false)
             }
 
             // Audio envelope preview, top right. Main window only: the mirror window is what

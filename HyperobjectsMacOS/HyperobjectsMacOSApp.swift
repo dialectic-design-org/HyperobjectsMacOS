@@ -52,6 +52,7 @@ struct HyperobjectsMacOSApp: App {
     @StateObject private var fileMonitor = FileMonitor()
     @StateObject private var audioMonitor = AudioInputMonitor()
     @StateObject private var videoStreamManager = VideoStreamManager()
+    @StateObject private var recorder = RenderRecorder()
     @StateObject private var midiManager = MIDIManager()
     @StateObject private var bandFieldManager = BandFieldManager()
     @StateObject private var liveCodeSession = LiveCodeSession()
@@ -82,6 +83,7 @@ struct HyperobjectsMacOSApp: App {
                 .environmentObject(audioMonitor)
                 .environmentObject(bandFieldManager)
                 .environment(\.liveCodeSession, liveCodeSession)
+                .environment(\.renderRecorder, recorder)
                 .modifier(LiveCodeAppBindings(
                     session: liveCodeSession,
                     jsEngine: jsEngine,
@@ -136,6 +138,7 @@ struct HyperobjectsMacOSApp: App {
                 }
                 .onAppear {
                     print("Main content view onappear")
+                    recorder.audioTap = audioMonitor.recordingTap
                     audioMonitor.startMonitoring()
                     // Single path for running a script, used by the editor overlay and (through the
                     // session) by FileMonitor. Calls `done(nil)` on success or `done(error)`.
@@ -220,6 +223,7 @@ struct HyperobjectsMacOSApp: App {
         .commands {
             OpenMainWindowCommand()
             LiveCodeCommands(session: liveCodeSession, renderConfigs: renderConfigurations)
+            RecordingCommands(recorder: recorder, sceneManager: sceneManager)
         }
         
         Window("\(windowsManagerWindowConfig.title) (scene: \(sceneManager.currentScene.name))", id: windowsManagerWindowConfig.id) {
@@ -232,6 +236,7 @@ struct HyperobjectsMacOSApp: App {
                                                .environmentObject(videoStreamManager)
                                                .environmentObject(bandFieldManager)
                                                .environment(\.liveCodeSession, liveCodeSession)
+                                               .environment(\.renderRecorder, recorder)
         }
         .windowResizability(.contentSize)
         
@@ -246,6 +251,8 @@ struct HyperobjectsMacOSApp: App {
 
         Window("\(renderConfigurationsWindowConfig.title) (scene: \(sceneManager.currentScene.name))", id: renderConfigurationsWindowConfig.id) {
             renderConfigurationsWindowConfig.content.environmentObject(sceneManager.currentScene)
+                                                    .environmentObject(sceneManager)
+                                                    .environmentObject(recorder)
                                                     .environmentObject(renderConfigurations)
                                                     .environmentObject(videoStreamManager)
                                                     .environmentObject(bandFieldManager)

@@ -10,6 +10,8 @@ import Accelerate
 
 class AudioInputMonitor: ObservableObject {
     private var audioEngine: AVAudioEngine
+    /// Copies input samples out of the audio callback while a recording runs.
+    let recordingTap = AudioRecordingTap()
     private var sinkNode: AVAudioSinkNode?
 
     @Published var volume: Float = 0.0
@@ -47,9 +49,12 @@ class AudioInputMonitor: ObservableObject {
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         sampleRate = Float(format.sampleRate)
+        recordingTap.configure(sampleRate: format.sampleRate, inputChannels: Int(format.channelCount))
+        let recordingTap = self.recordingTap
 
-        sinkNode = AVAudioSinkNode { [weak self] (_, frameCount, audioBufferListPointer) -> OSStatus in
+        sinkNode = AVAudioSinkNode { [weak self] (timestamp, frameCount, audioBufferListPointer) -> OSStatus in
             guard let self = self else { return noErr }
+            recordingTap.write(bufferList: audioBufferListPointer, frameCount: Int(frameCount), timestamp: timestamp)
 
             // Access the interleaved/non-interleaved first channel directly; no copy.
             let ablPtr = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: audioBufferListPointer))

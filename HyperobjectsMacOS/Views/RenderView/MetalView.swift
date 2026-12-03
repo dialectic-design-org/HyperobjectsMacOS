@@ -21,6 +21,9 @@ struct MetalView: NSViewRepresentable {
     let sizing: DrawableSizing
     /// Called (async, on main) when the view's display scale or available screen space changes.
     var onViewportChange: ((RenderViewportMetrics) -> Void)? = nil
+    /// Recorder that receives this view's frames, and which source they count as.
+    var recorder: RenderRecorder? = nil
+    var recordingSource: RecordingSource? = nil
 
     func makeNSView(context: Context) -> MTKView {
         let view = RenderMTKView()
@@ -36,11 +39,15 @@ struct MetalView: NSViewRepresentable {
 
         renderer.videoStreamManager = videoStreamManager
         renderer.liveCodeOverlayState = liveCodeOverlayState
+        renderer.recorder = recorder
+        renderer.recordingSource = recordingSource
         
         view.device = renderer.device
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1.0)
         view.enableSetNeedsDisplay = false
+        // The recorder copies the drawable on the GPU, which framebuffer-only textures forbid.
+        view.framebufferOnly = false
         Self.apply(sizing, to: view)
         
         let wrapper = MetalViewWrapper(metalView: view, renderer: renderer)
