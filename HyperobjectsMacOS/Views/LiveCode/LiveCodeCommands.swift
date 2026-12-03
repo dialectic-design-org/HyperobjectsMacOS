@@ -10,8 +10,23 @@ import SwiftUI
 import AppKit
 
 struct LiveCodeCommands: Commands {
-    @ObservedObject var session: LiveCodeSession
+    let workspace: LiveCodeWorkspace
+    // Observed so the menu items' titles and enabled states follow both editors.
+    @ObservedObject var javascript: LiveCodeSession
+    @ObservedObject var shader: LiveCodeSession
     @ObservedObject var renderConfigs: RenderConfigurations
+
+    init(workspace: LiveCodeWorkspace, renderConfigs: RenderConfigurations) {
+        self.workspace = workspace
+        self.javascript = workspace.javascript
+        self.shader = workspace.shader
+        self.renderConfigs = renderConfigs
+    }
+
+    /// The editor the code overlay shows; the commands act on it.
+    private var session: LiveCodeSession {
+        renderConfigs.activeCodeTarget == .shader ? shader : javascript
+    }
 
     var body: some Commands {
         CommandMenu("Live Code") {
@@ -30,15 +45,23 @@ struct LiveCodeCommands: Commands {
                 LiveCodeActions.toggleParameterSearch(session: session, renderConfigs: renderConfigs)
             }
             .keyboardShortcut("p", modifiers: [.command, .shift])
+            .disabled(session.language != .javascript)
 
-            Button("Save") { LiveCodeActions.save(session) }
-                .keyboardShortcut("s", modifiers: [.command])
-                .disabled(session.fileURL == nil)
+            Button(session.fileURL == nil && session.language == .metal ? "Save (Apply Shader)" : "Save") {
+                LiveCodeActions.save(session)
+            }
+            .keyboardShortcut("s", modifiers: [.command])
+            .disabled(session.fileURL == nil && session.language != .metal)
 
             Divider()
 
             Toggle("Show Code Overlay", isOn: $renderConfigs.showCodeOverlay)
                 .keyboardShortcut("l", modifiers: [.command, .shift])
+
+            Button(renderConfigs.activeCodeTarget == .shader ? "Switch to JavaScript Editor" : "Switch to Shader Editor") {
+                LiveCodeActions.switchEditor(workspace: workspace, renderConfigs: renderConfigs)
+            }
+            .keyboardShortcut("l", modifiers: [.command, .option])
 
             Button("Focus Editor") {
                 renderConfigs.showCodeOverlay = true
@@ -77,7 +100,24 @@ enum LiveCodeActions {
         search.present(seed: LiveCodeParameterSnippet.seed(text: session.text, selection: session.selectedRange))
     }
 
+    /// ⌥⌘L. Switches the overlay between the JS script and the shader, shows the overlay and
+    /// focuses the editor that was switched to.
+    static func switchEditor(workspace: LiveCodeWorkspace, renderConfigs: RenderConfigurations) {
+        workspace.javascript.parameterSearch.dismiss()
+        renderConfigs.activeCodeTarget = renderConfigs.activeCodeTarget.toggled
+        renderConfigs.showCodeOverlay = true
+        // The new editor is created in the next SwiftUI update.
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .liveCodeFocusEditor, object: nil)
+        }
+    }
+
+    /// Cmd+S. A shader buffer without a file is applied instead (there is nothing to write).
     static func save(_ session: LiveCodeSession) {
+        if session.fileURL == nil && session.language == .metal {
+            session.evaluateBuffer()
+            return
+        }
         do {
             try session.save()
         } catch {

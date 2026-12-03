@@ -55,7 +55,9 @@ struct HyperobjectsMacOSApp: App {
     @StateObject private var recorder = RenderRecorder()
     @StateObject private var midiManager = MIDIManager()
     @StateObject private var bandFieldManager = BandFieldManager()
-    @StateObject private var liveCodeSession = LiveCodeSession()
+    /// The two live-code buffers (JS script and post-process shader).
+    @StateObject private var liveCodeWorkspace = LiveCodeWorkspace()
+    @StateObject private var postProcessManager = PostProcessShaderManager()
     @State private var selectedFile: URL?
     @State private var isFilePickerPresented = false
     @State private var jsTimer: DispatchSourceTimer?
@@ -82,10 +84,11 @@ struct HyperobjectsMacOSApp: App {
                 .environmentObject(videoStreamManager)
                 .environmentObject(audioMonitor)
                 .environmentObject(bandFieldManager)
-                .environment(\.liveCodeSession, liveCodeSession)
+                .environment(\.liveCodeWorkspace, liveCodeWorkspace)
+                .environment(\.postProcessManager, postProcessManager)
                 .environment(\.renderRecorder, recorder)
                 .modifier(LiveCodeAppBindings(
-                    session: liveCodeSession,
+                    session: liveCodeWorkspace.javascript,
                     jsEngine: jsEngine,
                     renderConfigs: renderConfigurations,
                     readoutSource: { [weak midiManager] in
@@ -97,6 +100,11 @@ struct HyperobjectsMacOSApp: App {
                         return state
                     }
                 ))
+                .modifier(PostProcessAppBindings(
+                    workspace: liveCodeWorkspace,
+                    manager: postProcessManager,
+                    renderConfigs: renderConfigurations
+                ))
                 .onChange(of: audioMonitor.smoothedVolume) { _, _ in
                     let snap = AudioSnapshot(
                         raw: audioMonitor.volume,
@@ -106,6 +114,8 @@ struct HyperobjectsMacOSApp: App {
                         lowpassSmoothed: Float(audioMonitor.lowpassVolume)
                     )
                     sceneManager.currentScene.applyAudioTick(snap, using: sceneManager.currentScene.currentProcessor)
+                    postProcessManager.setAudio(amplitude: Float(sceneManager.currentScene.audioSignalProcessed),
+                                                smoothed: audioMonitor.smoothedVolume)
                     scriptInputCache.update(prepareScriptInput(sceneManager: sceneManager, timeBox: timeBox, audioMonitor: audioMonitor, midiControls: midiManager.controls))
                 }
                 .onChange(of: midiManager.lastCCUpdate) { _, _ in
@@ -128,8 +138,9 @@ struct HyperobjectsMacOSApp: App {
                 }
                 .onChange(of: fileMonitor.unloadToken) { _, _ in
                     latestScript = ""
-                    liveCodeSession.detach()
+                    liveCodeWorkspace.javascript.detach()
                     renderConfigurations.scriptRenderOverrides.clear()
+                    postProcessManager.scriptParams.clear()
                     jsEngine.reset()
                     bandFieldManager.disable()
                     sceneManager.currentScene.objectStore?.removeAll()
@@ -156,7 +167,7 @@ struct HyperobjectsMacOSApp: App {
                             baseState: baseState,
                             completion: { outputState in
                                 latestScript = script
-                                applyScriptOutput(inputState: inputState, outputState: outputState, baseState: baseState, scene: targetScene, bandFieldManager: bandFieldManager, scriptRenderOverrides: renderConfigurations.scriptRenderOverrides, warningCache: scriptOutputWarningCache)
+                                applyScriptOutput(inputState: inputState, outputState: outputState, baseState: baseState, scene: targetScene, bandFieldManager: bandFieldManager, scriptRenderOverrides: renderConfigurations.scriptRenderOverrides, warningCache: scriptOutputWarningCache, shaderParams: postProcessManager.scriptParams)
                                 targetScene.refreshSceneInputSnapshot()
                                 scriptInputCache.update(prepareScriptInput(scene: targetScene, timeBox: timeBox, audioMonitor: audioMonitor, midiControls: midiManager.controls))
                                 done(nil)
@@ -168,26 +179,32 @@ struct HyperobjectsMacOSApp: App {
                         )
                     }
 
-                    liveCodeSession.evaluator = runScript
+                    liveCodeWorkspace.javascript.evaluator = runScript
+                    // The shader editor: compile, test-run and (on success) apply.
+                    liveCodeWorkspace.shader.evaluator = { [weak postProcessManager] source, done in
+                        postProcessManager?.evaluate(source, loopLimit: renderConfigurations.postProcessLoopLimit, done: done)
+                    }
+                    postProcessManager.setMIDIControls(midiManager.controls)
                     // Parameter search in the code overlay: what a script can set in the current scene.
-                    liveCodeSession.parameterSearch.catalogProvider = { [weak sceneManager] in
+                    liveCodeWorkspace.javascript.parameterSearch.catalogProvider = { [weak sceneManager] in
                         guard let scene = sceneManager?.currentScene else { return [] }
                         return ScriptParameterCatalog.parameters(for: scene)
                     }
                     // File changes go through the session: it adopts the text (or flags a
                     // conflict with unsaved overlay edits) and evaluates via runScript.
-                    fileMonitor.setCallback { [weak liveCodeSession] content in
-                        liveCodeSession?.fileDidChangeOnDisk(content)
+                    fileMonitor.setCallback { [weak liveCodeWorkspace] content in
+                        liveCodeWorkspace?.javascript.fileDidChangeOnDisk(content)
                     }
                     
                     
                     if jsTimer == nil {
                         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
                         timer.schedule(deadline: .now(), repeating: 1.0 / 120.0)
-                        timer.setEventHandler { [weak sceneManager, weak jsEngine, weak midiManager] in
+                        timer.setEventHandler { [weak sceneManager, weak jsEngine, weak midiManager, weak postProcessManager] in
                             guard let sceneManager, let jsEngine, let midiManager else { return }
 
                             timeBox.value += 1.0 / 120.0
+                            postProcessManager?.setTime(timeBox.value)
 
                             if renderConfigurations.runScriptOnFrameChange && latestScript.isEmpty == false {
                                 var inputState = scriptInputCache.snapshot()
@@ -197,7 +214,7 @@ struct HyperobjectsMacOSApp: App {
                                 let targetScene = sceneManager.currentScene
                                 let baseState = scriptBaseStateCache.baseState(for: targetScene)
                                 _ = jsEngine.executeScript(latestScript, inputState: inputState, baseState: baseState, skipIfBusy: true) { outputState in
-                                    applyScriptOutput(inputState: inputState, outputState: outputState, baseState: baseState, scene: targetScene, bandFieldManager: bandFieldManager, scriptRenderOverrides: renderConfigurations.scriptRenderOverrides, warningCache: scriptOutputWarningCache)
+                                    applyScriptOutput(inputState: inputState, outputState: outputState, baseState: baseState, scene: targetScene, bandFieldManager: bandFieldManager, scriptRenderOverrides: renderConfigurations.scriptRenderOverrides, warningCache: scriptOutputWarningCache, shaderParams: postProcessManager?.scriptParams)
                                     targetScene.refreshSceneInputSnapshot()
                                     scriptInputCache.update(prepareScriptInput(scene: targetScene, timeBox: timeBox, audioMonitor: audioMonitor, midiControls: midiManager.controls))
                                 }
@@ -222,7 +239,7 @@ struct HyperobjectsMacOSApp: App {
         .windowResizability(.contentSize)
         .commands {
             OpenMainWindowCommand()
-            LiveCodeCommands(session: liveCodeSession, renderConfigs: renderConfigurations)
+            LiveCodeCommands(workspace: liveCodeWorkspace, renderConfigs: renderConfigurations)
             RecordingCommands(recorder: recorder, sceneManager: sceneManager)
         }
         
@@ -235,7 +252,8 @@ struct HyperobjectsMacOSApp: App {
                                                .environmentObject(renderConfigurations)
                                                .environmentObject(videoStreamManager)
                                                .environmentObject(bandFieldManager)
-                                               .environment(\.liveCodeSession, liveCodeSession)
+                                               .environment(\.liveCodeWorkspace, liveCodeWorkspace)
+                                               .environment(\.postProcessManager, postProcessManager)
                                                .environment(\.renderRecorder, recorder)
         }
         .windowResizability(.contentSize)
@@ -246,7 +264,8 @@ struct HyperobjectsMacOSApp: App {
                 .environmentObject(jsEngine)
                 .environmentObject(fileMonitor)
                 .environmentObject(audioMonitor)
-                .environmentObject(liveCodeSession)
+                .environmentObject(liveCodeWorkspace)
+                .environmentObject(postProcessManager)
         }
 
         Window("\(renderConfigurationsWindowConfig.title) (scene: \(sceneManager.currentScene.name))", id: renderConfigurationsWindowConfig.id) {
@@ -256,7 +275,8 @@ struct HyperobjectsMacOSApp: App {
                                                     .environmentObject(renderConfigurations)
                                                     .environmentObject(videoStreamManager)
                                                     .environmentObject(bandFieldManager)
-                                                    .environmentObject(liveCodeSession)
+                                                    .environmentObject(liveCodeWorkspace)
+                                                    .environmentObject(postProcessManager)
         }
         
         Window("\(sceneGeometriesListWindowConfig.title) (scene: \(sceneManager.currentScene.name))", id: sceneGeometriesListWindowConfig.id) {
@@ -359,7 +379,7 @@ private func prepareScriptBaseState(scene: GeometriesSceneBase) -> [String: Stat
 
 /// Applies one script run's outputState to the scene. Main thread. (Internal rather than
 /// private so the unit tests can exercise it.)
-func applyScriptOutput(inputState: [String: StateValue], outputState scriptOutput: [String: StateValue], baseState: [String: StateValue], scene: GeometriesSceneBase, bandFieldManager: BandFieldManager, scriptRenderOverrides: ScriptRenderOverrides, warningCache: ScriptOutputWarningCache) {
+func applyScriptOutput(inputState: [String: StateValue], outputState scriptOutput: [String: StateValue], baseState: [String: StateValue], scene: GeometriesSceneBase, bandFieldManager: BandFieldManager, scriptRenderOverrides: ScriptRenderOverrides, warningCache: ScriptOutputWarningCache, shaderParams: PostProcessScriptParams? = nil) {
     // Compare outputState to inputState and print changes only (no scene mutation yet)
     let epsilon: Double = 1e-6
     // RESET: start this frame from the scene's base state. Any key the script did not return
@@ -377,6 +397,8 @@ func applyScriptOutput(inputState: [String: StateValue], outputState scriptOutpu
     // Replaced as a whole each run: keys the script stopped returning fall back to the
     // Render Configurations values.
     scriptRenderOverrides.apply(from: outputState)
+    // outputState.shaderParams -> in.params of the post-process shader (also replaced as a whole).
+    shaderParams?.apply(from: outputState)
     // Scripted objects (e.g. "Cubes"): also replaced as a whole each run. A missing collection
     // key removes its objects.
     scene.objectStore?.apply(from: outputState, warningCache: warningCache)
@@ -388,7 +410,7 @@ func applyScriptOutput(inputState: [String: StateValue], outputState scriptOutpu
             continue
         }
 
-        if key == "RESET" {
+        if key == "RESET" || key == PostProcessScriptParams.key {
             continue
         }
 

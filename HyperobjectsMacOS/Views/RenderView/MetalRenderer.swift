@@ -184,7 +184,19 @@ class MetalRenderer {
     // Live-code overlay (burned-in mode): snapshot written on main, read here.
     var liveCodeOverlayState: LiveCodeOverlayState?
     private lazy var codeOverlayRasterizer = LiveCodeOverlayRasterizer(device: device)
-    
+
+    // Live-coded post-process shader (shared by all render views); textures are per view.
+    var postProcess: PostProcessShaderManager?
+    /// Copies the post-process output to the drawable.
+    private var postProcessCopyPipelineState: MTLRenderPipelineState?
+    private var postProcessTextures: PostProcessTextures?
+    /// Index in `postProcessTextures.outputs` of the last frame's output (`prev`).
+    private var postProcessOutputIndex = 0
+    private var postProcessFrame: UInt32 = 0
+
+    /// Line render ping-pong: true when lineRenderTextureA holds the most recently drawn frame.
+    private var lastDrawnLineTextureIsA = false
+
     init?(rendererState: RendererState, currentScene: GeometriesSceneBase, renderConfigs: RenderConfigurations, bandFieldManager: BandFieldManager) {
         self.rendererState = rendererState
         self.currentScene = currentScene
@@ -401,7 +413,18 @@ class MetalRenderer {
         } catch {
             print("Error creating code overlay pipeline state: \(error)")
         }
-        
+
+        // Post-process output -> drawable: full-screen quad, pixel-exact read.
+        let postCopyDescriptor = MTLRenderPipelineDescriptor()
+        postCopyDescriptor.vertexFunction = computeVertexFunction
+        postCopyDescriptor.fragmentFunction = library?.makeFunction(name: "post_process_copy_fragment")
+        postCopyDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        do {
+            postProcessCopyPipelineState = try device.makeRenderPipelineState(descriptor: postCopyDescriptor)
+        } catch {
+            print("Error creating post-process copy pipeline state: \(error)")
+        }
+
         
         do {
             self.transformLinear = try makePSO("transformAndBinLinear")
@@ -470,7 +493,17 @@ class MetalRenderer {
 
         let snapshot = scene.renderBuffer.consume()
 
-        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+        // Live post-process shader for this frame (nil: draw straight to the drawable).
+        let postProgram = (renderConfigs?.postProcessEnabled ?? true) && postProcessCopyPipelineState != nil
+            ? postProcess?.activeProgram() : nil
+
+        // With a live shader, ask for per-encoder error states, so a GPU fault can be traced
+        // back to the shader (runtime watchdog in the completed handler).
+        let commandBufferDescriptor = MTLCommandBufferDescriptor()
+        if postProgram != nil {
+            commandBufferDescriptor.errorOptions = .encoderExecutionStatus
+        }
+        guard let commandBuffer = commandQueue.makeCommandBuffer(descriptor: commandBufferDescriptor) else {
             frameSemaphore.signal()
             return
         }
@@ -487,18 +520,7 @@ class MetalRenderer {
         currentFrameIndex += 1
         
         drawCounter += 1
-        
-        var writeTexture: MTLTexture?
-        var readTexture: MTLTexture?
-        
-        if drawCounter.isMultiple(of: 2) {
-            writeTexture = lineRenderTextureA
-            readTexture = lineRenderTextureB
-        } else {
-            writeTexture = lineRenderTextureB
-            readTexture = lineRenderTextureA
-        }
-        
+
         var testPoints: [SIMD3<Float>] = []
         
         let linesPtr = frame.linesBuffer.contents().bindMemory(to: LinearSeg3D.self, capacity: lineCount)
@@ -611,8 +633,13 @@ class MetalRenderer {
             lastBandFieldWidth = 0
             lastBandFieldHeight = 0
         }
-        
-        
+        postProcess?.noteOutputSize(width: viewW, height: viewH)
+
+        // Line render ping-pong (selected after a possible resize): draw into the texture that
+        // does not hold the last drawn frame, and read that frame for the previous-color blend.
+        let previousLineTexture: MTLTexture = lastDrawnLineTextureIsA ? lineRenderTextureA : lineRenderTextureB
+        let nextLineTexture: MTLTexture = lastDrawnLineTextureIsA ? lineRenderTextureB : lineRenderTextureA
+
         // Clear binning data
         let binCols = (viewW + Int(BIN_SIZE) - 1) / Int(BIN_SIZE)
         let binRows = (viewH + Int(BIN_SIZE) - 1) / Int(BIN_SIZE)
@@ -874,7 +901,8 @@ class MetalRenderer {
             
             if let drawLinesEncoder = commandBuffer.makeComputeCommandEncoder() {
                 drawLinesEncoder.setComputePipelineState(renderPSO!)
-                drawLinesEncoder.setTexture(writeTexture, index: 0)
+                drawLinesEncoder.setTexture(nextLineTexture, index: 0)
+                drawLinesEncoder.setTexture(previousLineTexture, index: 2)
                 drawLinesEncoder.setBuffer(frame.linearLinesScreenSpaceBuffer,      offset:0, index:0)
                 drawLinesEncoder.setBuffer(frame.binCounts,     offset:0, index:1)
                 drawLinesEncoder.setBuffer(frame.binOffsets,    offset:0, index:2)
@@ -897,24 +925,35 @@ class MetalRenderer {
                 // drawLinesEncoder.dispatchThreads(MTLSize(width: viewW, height: viewH, depth: 1), threadsPerThreadgroup: tgsDrawLines)
                 drawLinesEncoder.dispatchThreads(MTLSize(width: viewW, height: viewH, depth: 1), threadsPerThreadgroup: tptg)
                 drawLinesEncoder.endEncoding()
+                lastDrawnLineTextureIsA = nextLineTexture === lineRenderTextureA
             }
         }
-        
-        
+
+        // The frame just drawn (or, with SDF lines off, the last one drawn).
+        let displayLineTexture: MTLTexture = lastDrawnLineTextureIsA ? lineRenderTextureA : lineRenderTextureB
+
+        // With a live post-process shader, chromatic aberration renders into the shader's
+        // input texture instead of the drawable.
+        let postTextures: PostProcessTextures? = postProgram == nil ? nil
+            : ensurePostProcessTextures(width: viewW, height: viewH)
+        if postProgram == nil {
+            postProcessTextures = nil   // free the textures while no shader runs
+        }
+
         // FURTHER RENDER PASS
         let computeToRenderRenderPassDescriptor = MTLRenderPassDescriptor()
-        computeToRenderRenderPassDescriptor.colorAttachments[0].texture = drawable.texture
+        computeToRenderRenderPassDescriptor.colorAttachments[0].texture = postTextures?.source ?? drawable.texture
         computeToRenderRenderPassDescriptor.colorAttachments[0].loadAction = .clear
         computeToRenderRenderPassDescriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
-        // computeToRenderRenderPassDescriptor.colorAttachments[0].storeAction = .store
-        
+        computeToRenderRenderPassDescriptor.colorAttachments[0].storeAction = .store
+
         guard let computeToRenderRenderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: computeToRenderRenderPassDescriptor) else {
             frameSemaphore.signal()
             return
         }
-        
+
         computeToRenderRenderEncoder.setRenderPipelineState(computeToRenderPipelineState)
-        computeToRenderRenderEncoder.setFragmentTexture(readTexture, index: 0)
+        computeToRenderRenderEncoder.setFragmentTexture(displayLineTexture, index: 0)
 
         // Create CA params from RenderConfigurations with overrides
         let caEnabled = resolve(overrides.chromaticAberrationEnabled, renderConfigs?.chromaticAberrationEnabled ?? false)
@@ -942,9 +981,27 @@ class MetalRenderer {
         )
 
         computeToRenderRenderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-        
+
         computeToRenderRenderEncoder.endEncoding()
-        
+
+        // A test run of a new shader version asked for the current frame: copy the shader's
+        // input (or, without a running shader, the line render). Handed over on completion.
+        var capture: (request: PostProcessFrameCapture, texture: MTLTexture)?
+        if let request = postProcess?.takeCaptureRequest() {
+            if let copy = makeCaptureCopy(of: postTextures?.source ?? displayLineTexture, commandBuffer: commandBuffer) {
+                capture = (request, copy)
+            } else {
+                request.fulfil(nil)
+            }
+        }
+
+        // Post-process shader, then its output to the drawable.
+        var watchedProgramID: UInt64?
+        if let postProgram, let postTextures {
+            encodePostProcess(postProgram, textures: postTextures, commandBuffer: commandBuffer, drawable: drawable)
+            watchedProgramID = postProgram.id
+        }
+
         
         
         guard let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
@@ -1054,10 +1111,78 @@ class MetalRenderer {
             frameWaitMs: frameWaitMs
         )
 
-        commandBuffer.addCompletedHandler { [weak self] _ in
+        let postProcessManager = postProcess
+        commandBuffer.addCompletedHandler { [weak self] completed in
+            if let capture {
+                capture.request.fulfil(completed.status == .completed ? capture.texture : nil)
+            }
+            // Runtime watchdog: a GPU fault in the shader switches it to passthrough.
+            if let watchedProgramID, let message = PostProcessShaderCompiler.postProcessFault(in: completed) {
+                postProcessManager?.reportRuntimeFault(programID: watchedProgramID, message: message)
+            }
             self?.frameSemaphore.signal()
         }
         commandBuffer.present(drawable)
         commandBuffer.commit()
+    }
+
+    // MARK: - Post-process shader
+
+    /// This view's post-process textures for the current output size (recreated on resize).
+    private func ensurePostProcessTextures(width: Int, height: Int) -> PostProcessTextures? {
+        if let textures = postProcessTextures, textures.width == width, textures.height == height {
+            return textures
+        }
+        postProcessTextures = PostProcessTextures(device: device, width: width, height: height)
+        return postProcessTextures
+    }
+
+    /// Encodes the shader (input: `textures.source`) and copies its output to the drawable.
+    private func encodePostProcess(_ program: PostProcessProgram, textures: PostProcessTextures,
+                                   commandBuffer: MTLCommandBuffer, drawable: CAMetalDrawable) {
+        guard let manager = postProcess, let copyPipeline = postProcessCopyPipelineState else { return }
+        if textures.needsInitialClear {
+            PostProcessShaderCompiler.clear([textures.canvas] + textures.outputs, commandBuffer: commandBuffer)
+            textures.needsInitialClear = false
+            textures.canvasProgramID = program.id
+        }
+        let prevIndex = postProcessOutputIndex
+        let outIndex = 1 - prevIndex
+        var uniforms = manager.makeUniforms(width: textures.width, height: textures.height, frame: postProcessFrame)
+        postProcessFrame &+= 1
+        // Only scatter writes the canvas: clear it every frame then, and once after switching
+        // to a program without scatter so it does not keep the previous program's marks.
+        let clearCanvas = program.hasScatter || textures.canvasProgramID != program.id
+        PostProcessShaderCompiler.encode(program, commandBuffer: commandBuffer,
+                                         source: textures.source, canvas: textures.canvas,
+                                         prev: textures.outputs[prevIndex], output: textures.outputs[outIndex],
+                                         uniforms: &uniforms, clearCanvas: clearCanvas)
+        textures.canvasProgramID = program.id
+        postProcessOutputIndex = outIndex
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        encoder.label = "PostProcessCopy"
+        encoder.setRenderPipelineState(copyPipeline)
+        encoder.setFragmentTexture(textures.outputs[outIndex], index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        encoder.endEncoding()
+    }
+
+    /// GPU copy of `source` for a shader test run.
+    private func makeCaptureCopy(of source: MTLTexture, commandBuffer: MTLCommandBuffer) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: source.pixelFormat, width: source.width, height: source.height, mipmapped: false)
+        descriptor.usage = [.shaderRead]
+        descriptor.storageMode = .private
+        guard let copy = device.makeTexture(descriptor: descriptor),
+              let blit = commandBuffer.makeBlitCommandEncoder() else { return nil }
+        blit.label = "PostProcessCapture"
+        blit.copy(from: source, to: copy)
+        blit.endEncoding()
+        return copy
     }
 }

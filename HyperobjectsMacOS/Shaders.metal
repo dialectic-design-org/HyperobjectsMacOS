@@ -1014,9 +1014,12 @@ inline float lineAlphaAtPoint(float2 sampleP, PathFragment pf, thread float& tLi
 }
 
 
+// outTex receives this frame; prevTex holds the previous frame (previous-color blend).
+// Two textures instead of one read_write texture, so the frame shown is the one just drawn.
 kernel void drawLines(
-    texture2d<half, access::read_write>     outTex          [[texture(0)]],
+    texture2d<half, access::write>          outTex          [[texture(0)]],
     texture2d<half, access::read>           bandFieldTex    [[texture(1)]],
+    texture2d<half, access::read>           prevTex         [[texture(2)]],
     device const LinearSegScreenSpace*      segs            [[buffer(0)]],
     device const atomic_uint*               binCounts       [[buffer(1)]],
     device const uint*                      binOffsets      [[buffer(2)]],
@@ -1103,7 +1106,7 @@ kernel void drawLines(
         pathFragments[i].depth = FLT_MAX;
     }
 
-    half4 prev = outTex.read(gid);
+    half4 prev = prevTex.read(gid);
     float3 final_rgb = U.backgroundColor;
     final_rgb = final_rgb + float3(prev.rgb) * U.previousColorVisibility;
 
@@ -1594,6 +1597,16 @@ fragment float4 code_overlay_fragment(
 ) {
     constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
     return overlay.sample(s, float2(in.uv.x, 1.0 - in.uv.y));
+}
+
+// Copies the live post-process output (rgba16Float, same size as the drawable) to the
+// drawable, pixel for pixel. Values outside 0...1 are clamped by the bgra8Unorm target.
+fragment float4 post_process_copy_fragment(
+    VertexOut in [[stage_in]],
+    texture2d<float, access::read> source [[texture(0)]]
+) {
+    uint2 p = min(uint2(in.position.xy), uint2(source.get_width() - 1, source.get_height() - 1));
+    return source.read(p);
 }
 
 // Vertex shader

@@ -15,9 +15,10 @@ struct RenderView: View {
     @EnvironmentObject var renderConfigs: RenderConfigurations
     @EnvironmentObject var videoStreamManager: VideoStreamManager
     @EnvironmentObject var bandFieldManager: BandFieldManager
-    // Plain environment reference (not @EnvironmentObject), so keystrokes in the editor don't
+    // Plain environment references (not @EnvironmentObject), so keystrokes in the editor don't
     // re-run RenderView.body; only LiveCodeOverlay observes the session. nil = no overlay.
-    @Environment(\.liveCodeSession) private var liveCodeSession
+    @Environment(\.liveCodeWorkspace) private var liveCodeWorkspace
+    @Environment(\.postProcessManager) private var postProcessManager
     @Environment(\.renderRecorder) private var recorder
     @StateObject private var rendererState = RendererState()
     @StateObject private var geometryVM = SceneGeometryViewModel()
@@ -79,7 +80,8 @@ struct RenderView: View {
                 renderConfigs: renderConfigs,
                 videoStreamManager: videoStreamManager,
                 bandFieldManager: bandFieldManager,
-                liveCodeOverlayState: liveCodeSession?.overlayState,
+                liveCodeOverlayState: liveCodeWorkspace?.overlayState,
+                postProcess: postProcessManager,
                 sizing: DrawableSizing(fixedPixelSize: renderConfigs.fixedRenderPixelSize,
                                        filter: renderConfigs.renderScalingFilter),
                 onViewportChange: { viewport = $0 },
@@ -124,18 +126,24 @@ struct RenderView: View {
             }
 
             // In burned-in mode the mirror's own renderer draws the code, so no SwiftUI layer.
-            if let liveCodeSession, renderConfigs.showCodeOverlay && codeOverlayRole != .none
+            if let liveCodeWorkspace, renderConfigs.showCodeOverlay && codeOverlayRole != .none
                 && !(renderConfigs.codeOverlayOutput == .burnedIn && codeOverlayRole == .mirror) {
+                let target = renderConfigs.activeCodeTarget
                 LiveCodeOverlay(
-                    session: liveCodeSession,
+                    session: liveCodeWorkspace.session(for: target),
                     role: codeOverlayRole,
                     output: renderConfigs.codeOverlayOutput,
                     features: LiveCodeOverlayFeatures(
                         lineNumbers: renderConfigs.showCodeLineNumbers,
+                        // Shader: the console panel shows the compile / test-run report.
                         console: renderConfigs.showCodeConsole,
-                        inputReadout: renderConfigs.showCodeInputReadout
+                        // The readout shows the JS inputState.
+                        inputReadout: renderConfigs.showCodeInputReadout && target == .javascript
                     )
                 )
+                // A new editor (NSTextView + coordinator) per target: the coordinator is bound
+                // to its session.
+                .id(target)
             }
 
             // Recording indicator: main window only, screen only (never in the recording).

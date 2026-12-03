@@ -173,7 +173,7 @@ struct LiveCodeEditorView: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         let session: LiveCodeSession
-        let highlighter = JSSyntaxHighlighter()
+        let highlighter: LiveCodeSyntaxHighlighter
         var parent: LiveCodeEditorView?
         weak var textView: NSTextView?
         weak var scrollView: NSScrollView?
@@ -191,7 +191,10 @@ struct LiveCodeEditorView: NSViewRepresentable {
         private var observers: [NSObjectProtocol] = []
         private var infoSubscription: AnyCancellable?
 
-        init(session: LiveCodeSession) { self.session = session }
+        init(session: LiveCodeSession) {
+            self.session = session
+            self.highlighter = LiveCodeSyntaxHighlighter(language: session.language)
+        }
 
         // MARK: Observers
 

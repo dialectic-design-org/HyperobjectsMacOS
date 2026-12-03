@@ -68,6 +68,8 @@ struct RenderConfigurationsView: View {
                 Divider()
                 LiveCodeSettingsView()
                 Divider()
+                PostProcessSettingsView()
+                Divider()
                 
                 
                 

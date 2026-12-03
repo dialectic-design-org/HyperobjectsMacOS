@@ -94,6 +94,24 @@ struct ChromaticAberrationParams {
 };
 
 
+#define POST_PROCESS_PARAM_COUNT 16
+#define POST_PROCESS_MIDI_COUNT 8
+
+/// Uniforms of the live-coded post-process shader. The shader is compiled at runtime from
+/// source, so it cannot include this header: PostProcessShaderSource.prelude declares the
+/// same struct in MSL. Keep both in sync (PostProcessShaderTests checks the size).
+struct PostProcessUniforms {
+    vector_int2 size;
+    float time;
+    uint32_t frame;
+    float audio;
+    float audioSmoothed;
+    float params[POST_PROCESS_PARAM_COUNT];
+    float knobs[POST_PROCESS_MIDI_COUNT];
+    float pads[POST_PROCESS_MIDI_COUNT];
+};
+
+
 struct LinearSeg3D {
     int pathID;
     vector_float4 p0_world;

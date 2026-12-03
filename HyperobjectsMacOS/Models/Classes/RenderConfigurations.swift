@@ -83,7 +83,15 @@ class RenderConfigurations: ObservableObject {
     @Published var showCodeInputReadout: Bool = false
     /// Comma-separated inputState keys for the readout; dotted paths reach into objects (midi.knobs).
     @Published var codeInputReadoutKeys: String = "time, audioAmplitude"
-    
+    /// Which script the code overlay edits: the JS script or the post-process shader (⌥⌘L).
+    @Published var activeCodeTarget: LiveCodeTarget = .javascript
+
+    // MARK: Post-process shader
+    /// Off: the loaded shader is skipped (bypass) without unloading it.
+    @Published var postProcessEnabled: Bool = true
+    /// Every for/while loop in the shader stops after this many iterations.
+    @Published var postProcessLoopLimit: Int = PostProcessShaderSource.defaultLoopLimit
+
     @Published var runScriptOnFrameChange: Bool = false
     
     @Published var showAudioControls: Bool = false

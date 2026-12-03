@@ -8,8 +8,17 @@
 import SwiftUI
 
 struct LiveCodeSettingsView: View {
+    @EnvironmentObject var workspace: LiveCodeWorkspace
+
+    var body: some View {
+        // The style is shared by both editors; the JS session holds the copy edited here.
+        LiveCodeSettingsContent(session: workspace.javascript)
+    }
+}
+
+private struct LiveCodeSettingsContent: View {
     @EnvironmentObject var renderConfigurations: RenderConfigurations
-    @EnvironmentObject var session: LiveCodeSession
+    @ObservedObject var session: LiveCodeSession
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -17,11 +26,16 @@ struct LiveCodeSettingsView: View {
 
             Toggle("Show code overlay (⇧⌘L)", isOn: $renderConfigurations.showCodeOverlay)
 
+            Picker("Editor (⌥⌘L)", selection: $renderConfigurations.activeCodeTarget) {
+                ForEach(LiveCodeTarget.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
             Picker("Output", selection: $renderConfigurations.codeOverlayOutput) {
                 ForEach(CodeOverlayOutput.allCases) { Text($0.rawValue).tag($0) }
             }
 
-            Picker("Evaluate", selection: $session.evaluationMode) {
+            Picker("Evaluate (JS)", selection: $session.evaluationMode) {
                 ForEach(LiveCodeEvaluationMode.allCases) { Text($0.rawValue).tag($0) }
             }
             if session.evaluationMode == .live {

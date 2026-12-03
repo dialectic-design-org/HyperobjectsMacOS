@@ -11,7 +11,8 @@ import UniformTypeIdentifiers
 struct CodeFileSelector: View {
     @EnvironmentObject var fileMonitor: FileMonitor
     @EnvironmentObject var jsEngine: JSEngineManager
-    @EnvironmentObject var liveCodeSession: LiveCodeSession
+    @EnvironmentObject var workspace: LiveCodeWorkspace
+    private var liveCodeSession: LiveCodeSession { workspace.javascript }
     @State private var selectedFile: URL?
     @State private var isFilePickerPresented = false
     @State private var appTime: Double = 0

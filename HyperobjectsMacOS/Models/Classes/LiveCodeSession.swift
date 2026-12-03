@@ -79,7 +79,22 @@ struct LiveCodeReadoutRow: Equatable, Hashable {
     var value: String
 }
 
+enum LiveCodeLanguage {
+    case javascript
+    /// The post-process shader (Metal Shading Language).
+    case metal
+
+    var scratchName: String { self == .metal ? "scratch.metal" : "scratch.js" }
+}
+
 final class LiveCodeSession: ObservableObject {
+    let language: LiveCodeLanguage
+
+    init(language: LiveCodeLanguage = .javascript, overlayState: LiveCodeOverlayState = LiveCodeOverlayState()) {
+        self.language = language
+        self.overlayState = overlayState
+    }
+
     // MARK: Buffer
     @Published var text: String = "" {
         didSet { if text != oldValue { textDidChange() } }
@@ -123,8 +138,9 @@ final class LiveCodeSession: ObservableObject {
     /// `done(nil)` on success or `done(error)` on a syntax/runtime error.
     var evaluator: ((_ script: String, _ done: @escaping (LiveCodeError?) -> Void) -> Void)?
 
-    /// Thread-safe snapshot for the Metal rasterizer (burned-in output mode).
-    let overlayState = LiveCodeOverlayState()
+    /// Thread-safe snapshot for the Metal rasterizer (burned-in output mode). Shared by the JS
+    /// and shader sessions: only the visible editor publishes into it.
+    let overlayState: LiveCodeOverlayState
 
     /// Where the editor's RenderView sits in its window. Not @Published: no view depends on
     /// it; the editor reads it when publishing snapshots for the burned-in mode.
@@ -134,7 +150,7 @@ final class LiveCodeSession: ObservableObject {
 
     var isDirty: Bool { text != lastSavedText }
     var hasUnevaluatedChanges: Bool { text != lastEvaluatedText }
-    var displayName: String { fileURL?.lastPathComponent ?? "scratch.js" }
+    var displayName: String { fileURL?.lastPathComponent ?? language.scratchName }
 
     // MARK: File attachment
 
@@ -366,19 +382,6 @@ final class LiveCodeParameterSearchModel: ObservableObject {
         results = ScriptParameterCatalog.search(query, in: catalog)
         selectedIndex = 0
         windowStart = 0
-    }
-}
-
-/// Non-observing environment entry for views that only pass the session along (RenderView).
-/// `@EnvironmentObject` would subscribe to every keystroke; reading a plain reference doesn't.
-private struct LiveCodeSessionKey: EnvironmentKey {
-    static let defaultValue: LiveCodeSession? = nil
-}
-
-extension EnvironmentValues {
-    var liveCodeSession: LiveCodeSession? {
-        get { self[LiveCodeSessionKey.self] }
-        set { self[LiveCodeSessionKey.self] = newValue }
     }
 }
 

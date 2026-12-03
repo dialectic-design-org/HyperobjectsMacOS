@@ -83,3 +83,38 @@ private struct LiveCodeErrorUpdate: Equatable {
     var message: String?
     var line: Int?
 }
+
+/// Connects the post-process shader manager to the shader editor session. Applied once on the
+/// main window, next to LiveCodeAppBindings.
+struct PostProcessAppBindings: ViewModifier {
+    let workspace: LiveCodeWorkspace
+    let manager: PostProcessShaderManager
+    @ObservedObject var renderConfigs: RenderConfigurations
+
+    func body(content: Content) -> some View {
+        content
+            // A GPU fault in the running shader -> error banner in the shader editor.
+            .onReceive(manager.$runtimeFault.removeDuplicates()) { fault in
+                workspace.shader.reportEngineError(fault, line: nil)
+            }
+            // Compile / test-run report -> the shader editor's console panel.
+            .onReceive(manager.$reportLines.removeDuplicates()) { lines in
+                workspace.shader.updateConsoleTail(lines)
+            }
+            // The default shader is compiled the first time the shader editor is shown.
+            .onChange(of: renderConfigs.activeCodeTarget, initial: true) { _, target in
+                let shader = workspace.shader
+                if target == .shader, !manager.hasProgram, !manager.isCompiling,
+                   shader.lastEvaluatedText.isEmpty {
+                    shader.evaluateBuffer()
+                }
+            }
+            // The loop limit is compiled into the shader: re-apply the running source.
+            .onChange(of: renderConfigs.postProcessLoopLimit) { _, _ in
+                let shader = workspace.shader
+                if manager.hasProgram, !shader.lastEvaluatedText.isEmpty {
+                    shader.evaluate(shader.lastEvaluatedText)
+                }
+            }
+    }
+}

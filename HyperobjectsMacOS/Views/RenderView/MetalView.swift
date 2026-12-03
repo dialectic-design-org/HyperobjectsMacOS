@@ -17,6 +17,8 @@ struct MetalView: NSViewRepresentable {
     @ObservedObject var bandFieldManager: BandFieldManager
     /// Live-code overlay snapshot, composited by the renderer in burned-in mode.
     let liveCodeOverlayState: LiveCodeOverlayState?
+    /// Live-coded post-process shader, run on the final image before the code overlay.
+    let postProcess: PostProcessShaderManager?
     /// Drawable size (fixed or following the view) and the filter used to scale it.
     let sizing: DrawableSizing
     /// Called (async, on main) when the view's display scale or available screen space changes.
@@ -39,6 +41,7 @@ struct MetalView: NSViewRepresentable {
 
         renderer.videoStreamManager = videoStreamManager
         renderer.liveCodeOverlayState = liveCodeOverlayState
+        renderer.postProcess = postProcess
         renderer.recorder = recorder
         renderer.recordingSource = recordingSource
         

@@ -19,6 +19,7 @@ struct SceneInputsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 CodeFileSelector()
+                ShaderFileSelector()
                 RealtimePanel(
                     currentScene: currentScene,
                     audioMonitor: audioMonitor,
