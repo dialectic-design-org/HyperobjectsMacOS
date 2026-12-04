@@ -108,6 +108,7 @@ inline bool clipLine1D(float p, float q, thread float& t_min, thread float& t_ma
 struct SegEndAttributes {
     float4 color;
     float  halfWidthPx;
+    float  distance;      // planar view depth / far distance (camera-distance colouring)
 };
 
 [[clang::always_inline]]
@@ -115,7 +116,37 @@ inline SegEndAttributes mixAttributes(SegEndAttributes a, SegEndAttributes b, fl
     SegEndAttributes r;
     r.color       = mix(a.color, b.color, t);
     r.halfWidthPx = mix(a.halfWidthPx, b.halfWidthPx, t);
+    r.distance    = mix(a.distance, b.distance, t);
     return r;
+}
+
+// Planar view depth of a world point (distance from the camera along its viewing direction;
+// the view matrix looks down -Z) times 1 / far distance. Depth is affine in the world position,
+// so it can be interpolated exactly with the clip-space parameters used for clipping.
+[[clang::always_inline]]
+inline float normalizedViewDepth(float4x4 V, float4 pWorld, float invFarDistance) {
+    return -(V * pWorld).z * invFarDistance;
+}
+
+[[clang::always_inline]]
+inline float invFarDistance(LineColorParams params) {
+    return 1.0f / max(params.farDistance, 1e-4f);
+}
+
+// Writes the per-end values of an emitted screen-space segment. In camera-distance mode the
+// colour slots carry the line's near and far colours unchanged (the blend is per pixel);
+// otherwise the colours of the (clipped or tessellated) ends.
+[[clang::always_inline]]
+inline void writeSegEnds(device LinearSegScreenSpace& o, SegEndAttributes a0, SegEndAttributes a1,
+                         LineColorParams params, float4 nearColor, float4 farColor) {
+    const bool distanceMode = params.mode == LINE_COLOR_MODE_CAMERA_DISTANCE;
+    o.halfWidthStartPx = a0.halfWidthPx;
+    o.halfWidthEndPx   = a1.halfWidthPx;
+    o.colorStartCenter = distanceMode ? nearColor : a0.color;
+    o.colorEndCenter   = distanceMode ? farColor  : a1.color;
+    o.colorParams      = params;
+    o.distance0        = a0.distance;
+    o.distance1        = a1.distance;
 }
 
 // Moves an end that lies behind the near plane onto it, together with its attributes.
@@ -539,6 +570,7 @@ kernel void transformAndBinLinear(
     constant uint&                          segCount        [[buffer(7)]],
     device SegAlloc*                        alloc           [[buffer(8)]],
     device float4*                          randomValues    [[buffer(9)]],
+    constant float4x4&                      V               [[buffer(10)]],
     uint                                    gid             [[thread_position_in_grid]]
 ) {
     if (gid >= segCount) return;
@@ -551,9 +583,10 @@ kernel void transformAndBinLinear(
     float4 p0c = MVP * S.p0_world;
     float4 p1c = MVP * S.p1_world;
 
-    // Colour and width of each end; clipping moves them along with the ends.
-    SegEndAttributes a0 = { S.colorStartCenter, S.halfWidthStartPx };
-    SegEndAttributes a1 = { S.colorEndCenter,   S.halfWidthEndPx };
+    // Colour, width and camera distance of each end; clipping moves them along with the ends.
+    const float invFar = invFarDistance(S.colorParams);
+    SegEndAttributes a0 = { S.colorStartCenter, S.halfWidthStartPx, normalizedViewDepth(V, S.p0_world, invFar) };
+    SegEndAttributes a1 = { S.colorEndCenter,   S.halfWidthEndPx,   normalizedViewDepth(V, S.p1_world, invFar) };
 
     if (!clipToNearPlane(p0c, p1c, a0, a1)) return;
 
@@ -603,14 +636,11 @@ kernel void transformAndBinLinear(
 
         outSegs[idx].p0_ss = p0ss;
         outSegs[idx].p1_ss = p1ss;
-        outSegs[idx].halfWidthStartPx = a0.halfWidthPx;
-        outSegs[idx].halfWidthEndPx = a1.halfWidthPx;
+        writeSegEnds(outSegs[idx], a0, a1, S.colorParams, S.colorStartCenter, S.colorEndCenter);
         outSegs[idx].aaPx = U.antiAliasPx;
         outSegs[outIdx].noiseFloor = S.noiseFloor;
         outSegs[idx].bboxMinSS = mn;
         outSegs[idx].bboxMaxSS = mx;
-        outSegs[idx].colorStartCenter = a0.color;
-        outSegs[idx].colorEndCenter   = a1.color;
         outSegs[idx].z0_clip = p0c.z; outSegs[idx].w0_clip = p0c.w;
         outSegs[idx].z1_clip = p1c.z; outSegs[idx].w1_clip = p1c.w;
         outSegs[idx].pathID  = S.pathID;
@@ -714,6 +744,7 @@ kernel void transformAndBinQuadratic(
     device uint*                            binList         [[buffer(6)]],
     constant uint&                          curveCount      [[buffer(7)]],
     device SegAlloc*                        alloc           [[buffer(8)]],
+    constant float4x4&                      V               [[buffer(10)]],
     uint                                    gid             [[thread_position_in_grid]]
                                      ) {
     if (gid >= curveCount) return;
@@ -746,11 +777,19 @@ kernel void transformAndBinQuadratic(
 
     float t = 0.0f;
 
-    // Colour and width at curve parameter t.
+    // Camera distance of the control points; the curve's distance is their Bezier blend.
+    const float invFar = invFarDistance(S.colorParams);
+    const float d0 = normalizedViewDepth(V, S.p0_world, invFar);
+    const float d1 = normalizedViewDepth(V, S.p1_world, invFar);
+    const float d2 = normalizedViewDepth(V, S.p2_world, invFar);
+
+    // Colour, width and camera distance at curve parameter t.
     auto attributesAt = [&](float tc) {
+        const float u = 1.0f - tc;
         SegEndAttributes a;
         a.color       = mix(S.colorStartCenter, S.colorEndCenter, tc);
         a.halfWidthPx = mix(S.halfWidthStartPx, S.halfWidthEndPx, tc);
+        a.distance    = u * u * d0 + 2.0f * u * tc * d1 + tc * tc * d2;
         return a;
     };
     SegEndAttributes prevA = attributesAt(0.0f);
@@ -796,14 +835,11 @@ kernel void transformAndBinQuadratic(
                 if (outIdx < alloc->capacity) {
                     outSegs[outIdx].p0_ss = s0;
                     outSegs[outIdx].p1_ss = s1;
-                    outSegs[outIdx].halfWidthStartPx = a0.halfWidthPx;
-                    outSegs[outIdx].halfWidthEndPx = a1.halfWidthPx;
+                    writeSegEnds(outSegs[outIdx], a0, a1, S.colorParams, S.colorStartCenter, S.colorEndCenter);
                     outSegs[outIdx].aaPx = U.antiAliasPx;
                     outSegs[outIdx].noiseFloor = S.noiseFloor;
                     outSegs[outIdx].bboxMinSS = mn;
                     outSegs[outIdx].bboxMaxSS = mx;
-                    outSegs[outIdx].colorStartCenter = a0.color;
-                    outSegs[outIdx].colorEndCenter = a1.color;
 
                     outSegs[outIdx].z0_clip = c0.z;
                     outSegs[outIdx].w0_clip = c0.w;
@@ -852,6 +888,7 @@ kernel void transformAndBinCubic(
     device uint*                            binList         [[buffer(6)]],
     constant uint&                          curveCount      [[buffer(7)]],
     device SegAlloc*                        alloc           [[buffer(8)]],
+    constant float4x4&                      V               [[buffer(10)]],
     uint                                    gid             [[thread_position_in_grid]]
                                  ) {
     if (gid >= curveCount) return;
@@ -888,11 +925,20 @@ kernel void transformAndBinCubic(
     float t  = 0.0f;
     float4 prevC = p0c;
 
-    // Colour and width at curve parameter t.
+    // Camera distance of the control points; the curve's distance is their Bezier blend.
+    const float invFar = invFarDistance(S.colorParams);
+    const float d0 = normalizedViewDepth(V, S.p0_world, invFar);
+    const float d1 = normalizedViewDepth(V, S.p1_world, invFar);
+    const float d2 = normalizedViewDepth(V, S.p2_world, invFar);
+    const float d3 = normalizedViewDepth(V, S.p3_world, invFar);
+
+    // Colour, width and camera distance at curve parameter t.
     auto attributesAt = [&](float tc) {
+        const float u = 1.0f - tc;
         SegEndAttributes a;
         a.color       = mix(S.colorStartCenter, S.colorEndCenter, tc);
         a.halfWidthPx = mix(S.halfWidthStartPx, S.halfWidthEndPx, tc);
+        a.distance    = u * u * u * d0 + 3.0f * u * u * tc * d1 + 3.0f * u * tc * tc * d2 + tc * tc * tc * d3;
         return a;
     };
     SegEndAttributes prevA = attributesAt(0.0f);
@@ -937,14 +983,11 @@ kernel void transformAndBinCubic(
                     // Emit the *clipped* linear piece in screen space
                     outSegs[outIdx].p0_ss       = s0;
                     outSegs[outIdx].p1_ss       = s1;
-                    outSegs[outIdx].halfWidthStartPx = a0.halfWidthPx;
-                    outSegs[outIdx].halfWidthEndPx = a1.halfWidthPx;
+                    writeSegEnds(outSegs[outIdx], a0, a1, S.colorParams, S.colorStartCenter, S.colorEndCenter);
                     outSegs[outIdx].aaPx        = U.antiAliasPx;
                     outSegs[outIdx].noiseFloor = S.noiseFloor;
                     outSegs[outIdx].bboxMinSS   = mn;
                     outSegs[outIdx].bboxMaxSS   = mx;
-                    outSegs[outIdx].colorStartCenter = a0.color;
-                    outSegs[outIdx].colorEndCenter  = a1.color;
 
                     outSegs[outIdx].z0_clip = c0.z;
                     outSegs[outIdx].w0_clip = c0.w;
@@ -1014,7 +1057,50 @@ struct PathFragment {
     float hwEnd;
     float aa;
     float noiseFloor;
+
+    uint colorMode;          // LINE_COLOR_MODE_*
+    float distanceColorT;    // camera-distance blend factor at this pixel (CAMERA_DISTANCE mode)
 };
+
+// Blend factor from near (0) to far (1) colour for u = view depth / far distance: a logistic
+// curve with its midpoint at `offset`, rescaled to be exactly 0 at the camera and exactly 1 at
+// the far distance and beyond. Any steepness works; a very large one is a hard step at the
+// offset. `uPerPixel` (how much u changes over one pixel) caps the steepness so the central
+// part of the transition (12% to 88%) never gets narrower than one pixel: hard edges stay
+// anti-aliased. Swift copy: cameraDistanceSigmoid in Line.swift (keep in sync).
+[[clang::always_inline]]
+inline float logistic(float x) {
+    return 1.0f / (1.0f + exp(clamp(-x, -80.0f, 80.0f)));
+}
+
+[[clang::always_inline]]
+inline float cameraDistanceSigmoid(float u, float steepness, float offset, float uPerPixel) {
+    u = saturate(u);
+    // The rescaled curve is the same for k and -k. Its central band is 4 / k wide in u.
+    const float k = min(min(abs(steepness), 1e6f), 4.0f / max(uPerPixel, 1e-9f));
+    if (k < 1e-3f) return u;                        // the limit of a flat logistic is a linear blend
+    float o = clamp(offset, -100.0f, 100.0f);
+    // f(u; o) = 1 - f(1 - u; 1 - o): evaluate with the midpoint at 0.5 or beyond.
+    const bool mirrored = o < 0.5f;
+    if (mirrored) { u = 1.0f - u; o = 1.0f - o; }
+    float f;
+    if (o <= 1.0f) {
+        // Midpoint inside the range: s0 <= 0.5 <= s1, so s1 - s0 stays clear of 0.
+        const float s  = logistic(k * (u - o));
+        const float s0 = logistic(-k * o);
+        const float s1 = logistic(k * (1.0f - o));
+        f = (s - s0) / (s1 - s0);
+    } else {
+        // Midpoint beyond the far distance: s, s0 and s1 all lie on the lower tail and can
+        // underflow together. Their ratios to s1 only take exp of values <= 0, for any k.
+        const float a = k * (u - o), b = k * (1.0f - o), c = -k * o;
+        const float rs = exp(a - b) * (1.0f + exp(b)) / (1.0f + exp(a));
+        const float r0 = exp(c - b) * (1.0f + exp(b)) / (1.0f + exp(c));
+        f = (rs - r0) / (1.0f - r0);
+    }
+    f = saturate(f);
+    return mirrored ? 1.0f - f : f;
+}
 
 [[clang::always_inline]]
 inline float3 spectralGradient(float t) {
@@ -1140,6 +1226,10 @@ kernel void drawLines(
 
     threadgroup float tgNoiseFloor[KMAX_PER_BIN];
 
+    threadgroup uint   tgColorMode[KMAX_PER_BIN];
+    threadgroup float2 tgDistanceOverW[KMAX_PER_BIN];    // (distance0 / w0, distance1 / w1)
+    threadgroup float2 tgDistanceSigmoid[KMAX_PER_BIN];  // (steepness, offset)
+
     PathFragment pathFragments[K_BUFFER_SIZE];
     for (uint i = 0; i < K_BUFFER_SIZE; ++i) {
         pathFragments[i].depth = FLT_MAX;
@@ -1199,6 +1289,9 @@ kernel void drawLines(
             tgColorStartCenter[i] = S->colorStartCenter;
             tgColorEndCenter[i] = S->colorEndCenter;
             tgNoiseFloor[i] = S->noiseFloor;
+            tgColorMode[i] = S->colorParams.mode;
+            tgDistanceOverW[i] = float2(S->distance0 * inv_w0, S->distance1 * inv_w1);
+            tgDistanceSigmoid[i] = float2(S->colorParams.steepness, S->colorParams.offset);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -1249,6 +1342,23 @@ kernel void drawLines(
 
             if(!joined) {
                 if (current_depth < pathFragments[K_BUFFER_SIZE - 1].depth) {
+                    // Camera-distance colour: perspective-correct view depth at this pixel
+                    // through the sigmoid.
+                    const uint colorMode = tgColorMode[i];
+                    float distanceColorT = 0.0f;
+                    if (colorMode == LINE_COLOR_MODE_CAMERA_DISTANCE) {
+                        const float2 distanceOverW = tgDistanceOverW[i];
+                        const float distanceOverWAtT = mix(distanceOverW.x, distanceOverW.y, tLine);
+                        const float distance = distanceOverWAtT / inv_w;
+                        // Change of the distance over one pixel along the line: the derivative of
+                        // (distance / w) / (1 / w) along the segment, over its length in pixels.
+                        const float dDistanceDt = ((distanceOverW.y - distanceOverW.x) * inv_w
+                                                   - distanceOverWAtT * (tgInvW1[i] - tgInvW0[i])) / (inv_w * inv_w);
+                        const float distancePerPixel = abs(dDistanceDt) * sqrt(tgInvL2[i]);
+                        distanceColorT = cameraDistanceSigmoid(distance, tgDistanceSigmoid[i].x,
+                                                               tgDistanceSigmoid[i].y, distancePerPixel);
+                    }
+
                     bool inserted = false;
                     // Shift fragments to make space
                     for (uint j = K_BUFFER_SIZE - 1; j > 0; --j) {
@@ -1267,7 +1377,9 @@ kernel void drawLines(
                                 tgHWStart[i],
                                 tgHWEnd[i],
                                 tgAA[i],
-                                tgNoiseFloor[i]
+                                tgNoiseFloor[i],
+                                colorMode,
+                                distanceColorT
                             };
                             inserted = true;
                             break;
@@ -1286,7 +1398,9 @@ kernel void drawLines(
                             tgHWStart[i],
                             tgHWEnd[i],
                             tgAA[i],
-                            tgNoiseFloor[i]
+                            tgNoiseFloor[i],
+                            colorMode,
+                            distanceColorT
                         };
                     }
                 }
@@ -1324,7 +1438,9 @@ kernel void drawLines(
         float baseTLine = 0.0f;
         float r = 0.0f;
         float baseAlpha = lineAlphaAtPoint(p, pf, baseTLine, r);
-        float4 fragmentColor = mix(pf.colorStart, pf.colorEnd, baseTLine);
+        // Camera-distance mode blends near/far colour by depth instead of position on the line.
+        const bool distanceColored = pf.colorMode == LINE_COLOR_MODE_CAMERA_DISTANCE;
+        float4 fragmentColor = mix(pf.colorStart, pf.colorEnd, distanceColored ? pf.distanceColorT : baseTLine);
         fragmentColor.a *= baseAlpha;
 
         // Apply debug gradient if enabled.
@@ -1348,7 +1464,7 @@ kernel void drawLines(
                 float tapAlpha = lineAlphaAtPoint(tapP, pf, tapTLine, tapR);
                 if (tapAlpha <= 0.0f) continue;
 
-                float4 tapSource = mix(pf.colorStart, pf.colorEnd, tapTLine);
+                float4 tapSource = mix(pf.colorStart, pf.colorEnd, distanceColored ? pf.distanceColorT : tapTLine);
                 float4 tapDebug = mix(float4(U.lineDebugGradientStartColor, 1.0),
                                       float4(U.lineDebugGradientEndColor, 1.0),
                                       tapTLine) * U.lineDebugGradientStrength;

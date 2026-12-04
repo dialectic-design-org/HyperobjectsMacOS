@@ -126,6 +126,12 @@ final class SceneInput: ObservableObject, Identifiable, Equatable {
         hasher.combine(line.lineWidthStart)
         hasher.combine(line.lineWidthEnd)
         hasher.combine(line.noiseFloor)
+        hasher.combine(line.colorMode)
+        hashVector(line.distanceColoring.nearColor, into: &hasher)
+        hashVector(line.distanceColoring.farColor, into: &hasher)
+        hasher.combine(line.distanceColoring.farDistance)
+        hasher.combine(line.distanceColoring.steepness)
+        hasher.combine(line.distanceColoring.offset)
         hasher.combine(line.controlPoints.count)
         for controlPoint in line.controlPoints {
             hashVector(controlPoint, into: &hasher)
@@ -424,7 +430,13 @@ final class SceneInput: ObservableObject, Identifiable, Equatable {
                         Double(line.colorEnd.y),
                         Double(line.colorEnd.z),
                         Double(line.colorEnd.w)
-                    )
+                    ),
+                    colorMode: line.colorMode.rawValue,
+                    nearColor: SIMD4<Double>(line.distanceColoring.nearColor),
+                    farColor: SIMD4<Double>(line.distanceColoring.farColor),
+                    farDistance: Double(line.distanceColoring.farDistance),
+                    distanceSteepness: Double(line.distanceColoring.steepness),
+                    distanceOffset: Double(line.distanceColoring.offset)
                 )
             }))
         } else if self.type == .string {

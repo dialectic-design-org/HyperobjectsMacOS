@@ -112,6 +112,24 @@ struct PostProcessUniforms {
 };
 
 
+/// How a line is coloured; mirrors LineColorMode in Line.swift.
+/// ENDPOINT_GRADIENT: colorStartCenter → colorEndCenter along the line.
+/// CAMERA_DISTANCE:   colorStartCenter is the colour at the camera, colorEndCenter the colour at
+///                    farDistance and beyond; each pixel blends them by a sigmoid of its planar
+///                    view depth (distance from the camera along the view axis).
+#define LINE_COLOR_MODE_ENDPOINT_GRADIENT 0u
+#define LINE_COLOR_MODE_CAMERA_DISTANCE   1u
+
+/// Colouring of one line, carried unchanged from the 3D segment to its screen-space pieces.
+/// farDistance, steepness and offset are only used in CAMERA_DISTANCE mode; offset is the
+/// sigmoid midpoint as a fraction of farDistance.
+struct LineColorParams {
+    uint32_t mode;
+    float farDistance;
+    float steepness;
+    float offset;
+};
+
 struct LinearSeg3D {
     int pathID;
     vector_float4 p0_world;
@@ -135,7 +153,8 @@ struct LinearSeg3D {
     
     vector_float2 transEndLeft;
     vector_float2 transEndRight;
-    
+
+    struct LineColorParams colorParams;
 };
 
 struct QuadraticSeg3D {
@@ -147,9 +166,11 @@ struct QuadraticSeg3D {
     float halfWidthEndPx;
     float aaPx;
     float noiseFloor;
-    
+
     vector_float4 colorStartCenter;
     vector_float4 colorEndCenter;
+
+    struct LineColorParams colorParams;
 };
 
 struct CubicSeg3D {
@@ -162,9 +183,11 @@ struct CubicSeg3D {
     float halfWidthEndPx;
     float aaPx;
     float noiseFloor;
-    
+
     vector_float4 colorStartCenter;
     vector_float4 colorEndCenter;
+
+    struct LineColorParams colorParams;
 };
 
 struct LinearSegScreenSpace {
@@ -185,10 +208,15 @@ struct LinearSegScreenSpace {
     float w0_clip;
     float z1_clip;
     float w1_clip;
-    
+
     int pathID;
     short segIndex;
     short totalSegs;
+
+    struct LineColorParams colorParams;
+    /// Planar view depth of each end divided by colorParams.farDistance (CAMERA_DISTANCE mode).
+    float distance0;
+    float distance1;
 };
 
 

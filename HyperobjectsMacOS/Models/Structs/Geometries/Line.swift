@@ -8,11 +8,86 @@
 import Foundation
 import simd
 
+/// How the line shader colours a line. The raw values are the names used by scene inputs and
+/// live-coding scripts.
 enum LineColorMode: String, CaseIterable, Identifiable {
-    case uniform = "uniform"
-    case gradient = "gradient"
-    
+    /// `colorStart` → `colorEnd` along the line.
+    case endpointGradient = "endpointGradient"
+    /// `distanceColoring.nearColor` → `farColor`, by a sigmoid of each pixel's distance from the camera.
+    case cameraDistance = "cameraDistance"
+
     var id: String { self.rawValue }
+
+    /// The matching LINE_COLOR_MODE_* constant of definitions.h.
+    var shaderValue: UInt32 {
+        switch self {
+        case .endpointGradient: return LINE_COLOR_MODE_ENDPOINT_GRADIENT
+        case .cameraDistance: return LINE_COLOR_MODE_CAMERA_DISTANCE
+        }
+    }
+}
+
+/// Settings of `LineColorMode.cameraDistance`. Distance is planar view depth: the distance from
+/// the camera along its viewing direction.
+struct LineDistanceColoring: Equatable {
+    /// Colour at the camera (distance 0).
+    var nearColor: SIMD4<Float> = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+    /// Colour at `farDistance` and beyond.
+    var farColor: SIMD4<Float> = SIMD4<Float>(0.0, 0.0, 0.0, 1.0)
+    /// Distance (world units) at which the colour reaches `farColor`.
+    var farDistance: Float = 10.0
+    /// Steepness of the sigmoid; ~0 blends linearly, higher values sharpen the transition. Very
+    /// large values (~2000 and up) make a hard edge at `offset`, which the shader keeps about
+    /// one pixel wide (anti-aliased).
+    var steepness: Float = 6.0
+    /// Midpoint of the sigmoid as a fraction of `farDistance` (0.5 = halfway).
+    var offset: Float = 0.5
+
+    /// The settings for the shader, made finite: scripts can send Infinity or NaN, and the
+    /// shader is compiled with fast math, which assumes neither occurs.
+    var shaderParams: LineColorParams {
+        func finite(_ value: Float, in range: ClosedRange<Float>, nan: Float) -> Float {
+            value.isNaN ? nan : min(max(value, range.lowerBound), range.upperBound)
+        }
+        return LineColorParams(mode: LineColorMode.cameraDistance.shaderValue,
+                               farDistance: finite(farDistance, in: 1e-4...1e6, nan: 10),
+                               steepness: finite(steepness, in: -1e6...1e6, nan: 0),
+                               offset: finite(offset, in: -100...100, nan: 0.5))
+    }
+}
+
+/// Swift copy of `cameraDistanceSigmoid` in Shaders.metal (keep the two in sync): blend factor
+/// from near (0) to far (1) colour for `u` = distance / farDistance. A logistic curve rescaled so
+/// it is exactly 0 at the camera and exactly 1 at the far distance and beyond; a very large
+/// steepness is a hard step at `offset`. `uPerPixel` (change of `u` over one pixel) caps the
+/// steepness so the central 12%...88% of the transition stays at least a pixel wide.
+func cameraDistanceSigmoid(_ u: Float, steepness: Float, offset: Float, uPerPixel: Float = 0) -> Float {
+    var u = min(max(u, 0), 1)
+    // The rescaled curve is the same for k and -k. Its central band is 4 / k wide in u.
+    let k = min(abs(steepness), 1e6, 4 / max(uPerPixel, 1e-9))
+    if k < 1e-3 { return u }             // the limit of a flat logistic is a linear blend
+    var o = min(max(offset, -100), 100)
+    // f(u; o) = 1 - f(1 - u; 1 - o): evaluate with the midpoint at 0.5 or beyond.
+    let mirrored = o < 0.5
+    if mirrored { u = 1 - u; o = 1 - o }
+    let f: Float
+    if o <= 1 {
+        // Midpoint inside the range: s0 <= 0.5 <= s1, so s1 - s0 stays clear of 0.
+        func logistic(_ x: Float) -> Float { 1 / (1 + exp(min(max(-x, -80), 80))) }
+        let s = logistic(k * (u - o))
+        let s0 = logistic(-k * o)
+        let s1 = logistic(k * (1 - o))
+        f = (s - s0) / (s1 - s0)
+    } else {
+        // Midpoint beyond the far distance: s, s0 and s1 all lie on the lower tail and can
+        // underflow together. Their ratios to s1 only take exp of values <= 0, for any k.
+        let a = k * (u - o), b = k * (1 - o), c = -k * o
+        let rs = exp(a - b) * (1 + exp(b)) / (1 + exp(a))
+        let r0 = exp(c - b) * (1 + exp(b)) / (1 + exp(c))
+        f = (rs - r0) / (1 - r0)
+    }
+    let clamped = min(max(f, 0), 1)
+    return mirrored ? 1 - clamped : clamped
 }
 
 private var idIncrement: Int = 100000
@@ -41,7 +116,11 @@ struct Line: Geometry {
     var lineWidthStart: Float = 0.6
     var lineWidthEnd: Float = 0.6
     var noiseFloor: Float = 1.0
-    
+
+    var colorMode: LineColorMode = .endpointGradient
+    /// Used when `colorMode` is `.cameraDistance`.
+    var distanceColoring = LineDistanceColoring()
+
     init(startPoint: SIMD3<Float>,
          endPoint: SIMD3<Float>,
          degree: Int = 1,
@@ -58,7 +137,9 @@ struct Line: Geometry {
          sigmoidMidpoint1: Float = 0.5,
          lineWidthStart: Float = 0.6,
          lineWidthEnd: Float = 0.6,
-         noiseFloor: Float = 1.0) {
+         noiseFloor: Float = 1.0,
+         colorMode: LineColorMode = .endpointGradient,
+         distanceColoring: LineDistanceColoring = LineDistanceColoring()) {
         self.pathID = idIncrement
         self.startPoint = startPoint
         self.endPoint = endPoint
@@ -77,7 +158,9 @@ struct Line: Geometry {
         self.lineWidthStart = lineWidthStart
         self.lineWidthEnd = lineWidthEnd
         self.noiseFloor = noiseFloor
-        
+        self.colorMode = colorMode
+        self.distanceColoring = distanceColoring
+
         idIncrement += 1
     }
     
@@ -123,7 +206,26 @@ struct Line: Geometry {
         self.colorEndOuterRight = endColor
         return self
     }
-    
+
+    /// Switches the line to `.cameraDistance` colouring with these settings.
+    mutating func setCameraDistanceColors(_ coloring: LineDistanceColoring) -> Line {
+        self.colorMode = .cameraDistance
+        self.distanceColoring = coloring
+        return self
+    }
+
+    /// The two colour slots and colour parameters the line shader receives. In
+    /// `.cameraDistance` mode the slots carry the near and far colours.
+    var shaderColors: (start: SIMD4<Float>, end: SIMD4<Float>, params: LineColorParams) {
+        switch colorMode {
+        case .endpointGradient:
+            return (colorStart, colorEnd,
+                    LineColorParams(mode: LineColorMode.endpointGradient.shaderValue, farDistance: 1, steepness: 0, offset: 0))
+        case .cameraDistance:
+            return (distanceColoring.nearColor, distanceColoring.farColor, distanceColoring.shaderParams)
+        }
+    }
+
     func interpolate(t: Float) -> SIMD3<Float> {
         switch degree {
         case 1:

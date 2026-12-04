@@ -299,6 +299,28 @@ func makeCubeSceneInputs() -> [SceneInput] {
             SceneInput(name: "Color start", type: .colorInput, inputGroupName: "Shading", value: Color.white),
             SceneInput(name: "Color end", type: .colorInput, inputGroupName: "Shading", value: Color.white),
 
+            // How the line shader colours the cube's lines (LineColorMode raw values). In
+            // "cameraDistance" mode the colour above is replaced by Near color at the camera,
+            // blending to Far color at Far distance through a sigmoid of each pixel's depth.
+            // Brightness and Saturation (below) also apply to Near and Far color.
+            SceneInput(name: "Line color mode",
+                       type: .string,
+                       inputGroupName: "Shading",
+                       value: LineColorMode.endpointGradient.rawValue,
+                       presetValues: [
+                        "Endpoint gradient": LineColorMode.endpointGradient.rawValue,
+                        "Camera distance": LineColorMode.cameraDistance.rawValue
+                       ]
+                      ),
+            SceneInput(name: "Near color", type: .colorInput, inputGroupName: "Shading", value: Color.white),
+            SceneInput(name: "Far color", type: .colorInput, inputGroupName: "Shading", value: Color.black),
+            SceneInput(name: "Far distance", type: .float, inputGroupName: "Shading", value: 10.0, range: 0.1...30.0),
+            SceneInput(name: "Far distance delay", type: .float, inputGroupName: "Shading", value: 0.0, range: 0.0...3.0),
+            SceneInput(name: "Distance steepness", type: .float, inputGroupName: "Shading", value: 6.0, range: 0.0...30.0),
+            SceneInput(name: "Distance steepness delay", type: .float, inputGroupName: "Shading", value: 0.0, range: 0.0...3.0),
+            SceneInput(name: "Distance offset", type: .float, inputGroupName: "Shading", value: 0.5, range: 0.0...1.0),
+            SceneInput(name: "Distance offset delay", type: .float, inputGroupName: "Shading", value: 0.0, range: 0.0...3.0),
+
             SceneInput(name: "Stateful Color Shift", type: .statefulFloat, inputGroupName: "Shading", tickValueAdjustmentRange: 0.0...0.1),
 
             SceneInput(name: "Color wave repeat", type: .float, inputGroupName: "Shading", value: 1.0, range: 0.0...10.0),

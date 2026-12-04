@@ -31,6 +31,7 @@ func createShaderLinearSeg(
     p1_width: Float = 1.0,
     colorStartCenter: SIMD4<Float> = SIMD4<Float>(1.0, 1.0, 1.0, 1.0),
     colorEndCenter: SIMD4<Float> = SIMD4<Float>(1.0, 1.0, 1.0, 1.0),
+    colorParams: LineColorParams,
     line: Line
 ) -> LinearSeg3D {
     return LinearSeg3D(
@@ -51,6 +52,7 @@ func createShaderLinearSeg(
         colorEndRight: colorEndCenter,
         transEndLeft: SIMD2<Float>(0.5, 0.25),
         transEndRight: SIMD2<Float>(0.5, 0.25),
+        colorParams: colorParams
     )
 }
 

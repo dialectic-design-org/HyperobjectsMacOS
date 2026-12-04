@@ -548,6 +548,7 @@ class MetalRenderer {
             case .line:
                 if let lineGeometry = geometry as? Line {
                     let line = geometry.getPoints()
+                    let colors = lineGeometry.shaderColors
                     
                     testPoints.append(line[0])
                     testPoints.append(line[1])
@@ -559,8 +560,9 @@ class MetalRenderer {
                             p1_world: line[1],
                             p0_width: lineGeometry.lineWidthStart,
                             p1_width: lineGeometry.lineWidthEnd,
-                            colorStartCenter: lineGeometry.colorStart,
-                            colorEndCenter: lineGeometry.colorEnd,
+                            colorStartCenter: colors.start,
+                            colorEndCenter: colors.end,
+                            colorParams: colors.params,
                             line: lineGeometry
                         )
                         linearLinesIndex += 1
@@ -577,8 +579,9 @@ class MetalRenderer {
                             halfWidthEndPx: lineGeometry.lineWidthEnd,
                             aaPx: 0.707,
                             noiseFloor: lineGeometry.noiseFloor,
-                            colorStartCenter: lineGeometry.colorStart,
-                            colorEndCenter: lineGeometry.colorEnd,
+                            colorStartCenter: colors.start,
+                            colorEndCenter: colors.end,
+                            colorParams: colors.params
                         )
                         
                         quadraticLinesIndex += 1
@@ -597,8 +600,9 @@ class MetalRenderer {
                             halfWidthEndPx: lineGeometry.lineWidthEnd,
                             aaPx: 0.707,
                             noiseFloor: lineGeometry.noiseFloor,
-                            colorStartCenter: lineGeometry.colorStart,
-                            colorEndCenter: lineGeometry.colorEnd,
+                            colorStartCenter: colors.start,
+                            colorEndCenter: colors.end,
+                            colorParams: colors.params
                         )
                         
                         cubicLinesIndex += 1
@@ -715,6 +719,9 @@ class MetalRenderer {
         
         // MVP = projectionMatrix * viewMatrix
         MVP = flipY * (projectionMatrix * V)
+        // The transform kernels take the view matrix too: camera-distance colouring uses view
+        // depth, which (unlike clip w) does not depend on the ortho/perspective mix.
+        var viewMatrix = V
         
         let backgroundColor = renderConfigs?.backgroundColor ?? ColorInput()
         
@@ -842,6 +849,7 @@ class MetalRenderer {
                 transformLinearEncoder.setBytes(&linearCount,       length: MemoryLayout<Int32>.stride, index:7)
                 transformLinearEncoder.setBuffer(frame.segAllocBuffer, offset: 0, index: 8)
                 transformLinearEncoder.setBuffer(frame.randomValuesBuffer, offset: 0, index: 9)
+                transformLinearEncoder.setBytes(&viewMatrix, length: MemoryLayout<float4x4>.stride, index: 10)
 
                 let tg = MTLSize(width: transformLinear!.threadExecutionWidth,
                                  height: 1,
@@ -864,6 +872,7 @@ class MetalRenderer {
                 transformQuadraticEncoder.setBytes(&quadraticCount,       length: MemoryLayout<Int32>.stride, index:7)
                 transformQuadraticEncoder.setBuffer(frame.segAllocBuffer, offset: 0, index: 8)
                 transformQuadraticEncoder.setBuffer(frame.randomValuesBuffer, offset: 0, index: 9)
+                transformQuadraticEncoder.setBytes(&viewMatrix, length: MemoryLayout<float4x4>.stride, index: 10)
 
                 let tg = MTLSize(width: transformLinear!.threadExecutionWidth,
                                  height: 1,
@@ -886,6 +895,7 @@ class MetalRenderer {
                 transformCubicEncoder.setBytes(&cubicCount,       length: MemoryLayout<Int32>.stride, index:7)
                 transformCubicEncoder.setBuffer(frame.segAllocBuffer, offset: 0, index: 8)
                 transformCubicEncoder.setBuffer(frame.randomValuesBuffer, offset: 0, index: 9)
+                transformCubicEncoder.setBytes(&viewMatrix, length: MemoryLayout<float4x4>.stride, index: 10)
 
                 let tg = MTLSize(width: transformLinear!.threadExecutionWidth,
                                  height: 1,

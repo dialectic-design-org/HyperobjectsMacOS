@@ -181,6 +181,18 @@ class Line {
         this.lineWidthEnd = lineWidthEnd;
         this.colorStart = colorStart;  // [r, g, b, a] array
         this.colorEnd = colorEnd;      // [r, g, b, a] array
+
+        // 'endpointGradient': colorStart -> colorEnd along the line.
+        // 'cameraDistance':   nearColor at the camera -> farColor at farDistance (and beyond),
+        //                     per pixel by a sigmoid of its depth (distance along the view axis).
+        //                     distanceSteepness: ~0 is linear, higher is sharper;
+        //                     distanceOffset: sigmoid midpoint as a fraction of farDistance.
+        this.colorMode = 'endpointGradient';
+        this.nearColor = [1, 1, 1, 1];
+        this.farColor = [0, 0, 0, 1];
+        this.farDistance = 10;
+        this.distanceSteepness = 6;
+        this.distanceOffset = 0.5;
     }
 
     // Applies a 4x4 transform matrix to both points
@@ -190,8 +202,22 @@ class Line {
         return this;
     }
 
+    // Switches to camera-distance colouring. Chainable.
+    setCameraDistanceColors(nearColor, farColor, farDistance = 10, steepness = 6, offset = 0.5) {
+        this.colorMode = 'cameraDistance';
+        this.nearColor = nearColor;
+        this.farColor = farColor;
+        this.farDistance = farDistance;
+        this.distanceSteepness = steepness;
+        this.distanceOffset = offset;
+        return this;
+    }
+
     // Returns a JSON representation of the path
     toJSON() {
+        if (this.colorMode !== 'endpointGradient' && this.colorMode !== 'cameraDistance') {
+            throw new Error('Line colorMode must be "endpointGradient" or "cameraDistance", not "' + this.colorMode + '"');
+        }
         return {
             start: {
                 x: this.p1.elements[0],
@@ -206,7 +232,13 @@ class Line {
             lineWidthStart: this.lineWidthStart,
             lineWidthEnd: this.lineWidthEnd,
             colorStart: this.colorStart,
-            colorEnd: this.colorEnd
+            colorEnd: this.colorEnd,
+            colorMode: this.colorMode,
+            nearColor: this.nearColor,
+            farColor: this.farColor,
+            farDistance: this.farDistance,
+            distanceSteepness: this.distanceSteepness,
+            distanceOffset: this.distanceOffset
         };
     }
 }

@@ -18,6 +18,37 @@ struct LineStateValue: Equatable {
     var lineWidthEnd: Double
     var colorStart: SIMD4<Double>
     var colorEnd: SIMD4<Double>
+    /// `LineColorMode` raw value, then the `LineDistanceColoring` settings of the
+    /// camera-distance mode (JS `Line`: colorMode, nearColor, farColor, farDistance,
+    /// distanceSteepness, distanceOffset).
+    var colorMode: String = LineColorMode.endpointGradient.rawValue
+    var nearColor = SIMD4<Double>(LineDistanceColoring().nearColor)
+    var farColor = SIMD4<Double>(LineDistanceColoring().farColor)
+    var farDistance = Double(LineDistanceColoring().farDistance)
+    var distanceSteepness = Double(LineDistanceColoring().steepness)
+    var distanceOffset = Double(LineDistanceColoring().offset)
+
+    /// A colour from a script: [r, g, b] / [r, g, b, a] or {x, y, z, w}.
+    static func color(fromJSON value: Any?) -> SIMD4<Double>? {
+        if let a = value as? [Double], a.count == 3 || a.count == 4 {
+            return SIMD4<Double>(a[0], a[1], a[2], a.count == 4 ? a[3] : 1)
+        }
+        if let d = value as? [String: Any],
+           let x = d["x"] as? Double, let y = d["y"] as? Double, let z = d["z"] as? Double {
+            return SIMD4<Double>(x, y, z, d["w"] as? Double ?? 1)
+        }
+        return nil
+    }
+
+    /// Reads the colour-mode keys of a script line dictionary; missing keys keep their defaults.
+    mutating func readColorMode(from dict: [String: Any]) {
+        if let mode = dict["colorMode"] as? String { colorMode = mode }
+        if let c = Self.color(fromJSON: dict["nearColor"]) { nearColor = c }
+        if let c = Self.color(fromJSON: dict["farColor"]) { farColor = c }
+        if let v = dict["farDistance"] as? Double { farDistance = v }
+        if let v = dict["distanceSteepness"] as? Double { distanceSteepness = v }
+        if let v = dict["distanceOffset"] as? Double { distanceOffset = v }
+    }
 }
 
 struct StateValue {
@@ -65,7 +96,13 @@ extension StateValue {
                     "lineWidthStart": l.lineWidthStart,
                     "lineWidthEnd": l.lineWidthEnd,
                     "colorStart": ["x": l.colorStart.x, "y": l.colorStart.y, "z": l.colorStart.z, "w": l.colorStart.w],
-                    "colorEnd": ["x": l.colorEnd.x, "y": l.colorEnd.y, "z": l.colorEnd.z, "w": l.colorEnd.w]
+                    "colorEnd": ["x": l.colorEnd.x, "y": l.colorEnd.y, "z": l.colorEnd.z, "w": l.colorEnd.w],
+                    "colorMode": l.colorMode,
+                    "nearColor": ["x": l.nearColor.x, "y": l.nearColor.y, "z": l.nearColor.z, "w": l.nearColor.w],
+                    "farColor": ["x": l.farColor.x, "y": l.farColor.y, "z": l.farColor.z, "w": l.farColor.w],
+                    "farDistance": l.farDistance,
+                    "distanceSteepness": l.distanceSteepness,
+                    "distanceOffset": l.distanceOffset
                 ]
             }
         }
@@ -173,14 +210,16 @@ extension StateValue {
                     let lineWidthEnd: Double = lineDict["lineWidthEnd"] as? Double ?? 1.0
                     let colorStart: [Double] = (lineDict["colorStart"] as? [Double]) ?? [1.0, 1.0, 1.0, 1.0]
                     let colorEnd: [Double] = (lineDict["colorEnd"] as? [Double]) ?? [1.0, 1.0, 1.0, 1.0]
-                    segments.append(LineStateValue(
+                    var segment = LineStateValue(
                         start: startVec,
                         end: endVec,
                         lineWidthStart: lineWidthStart,
                         lineWidthEnd: lineWidthEnd,
                         colorStart: SIMD4<Double>(colorStart),
                         colorEnd: SIMD4<Double>(colorEnd)
-                    ))
+                    )
+                    segment.readColorMode(from: lineDict)
+                    segments.append(segment)
                 }
                 if isLineSegments {
                     return StateValue(value: .lineSegments(segments))
@@ -794,6 +833,19 @@ extension StateValue {
                 colorEnd?.setValue(seg.colorEnd.z, forProperty: "z")
                 colorEnd?.setValue(seg.colorEnd.w, forProperty: "w")
                 segObj?.setValue(colorEnd, forProperty: "colorEnd")
+
+                segObj?.setValue(seg.colorMode, forProperty: "colorMode")
+                for (name, color) in [("nearColor", seg.nearColor), ("farColor", seg.farColor)] {
+                    let obj = JSValue(newObjectIn: context)
+                    obj?.setValue(color.x, forProperty: "x")
+                    obj?.setValue(color.y, forProperty: "y")
+                    obj?.setValue(color.z, forProperty: "z")
+                    obj?.setValue(color.w, forProperty: "w")
+                    segObj?.setValue(obj, forProperty: name)
+                }
+                segObj?.setValue(seg.farDistance, forProperty: "farDistance")
+                segObj?.setValue(seg.distanceSteepness, forProperty: "distanceSteepness")
+                segObj?.setValue(seg.distanceOffset, forProperty: "distanceOffset")
                 
                 arr?.setValue(segObj, at: i)
             }

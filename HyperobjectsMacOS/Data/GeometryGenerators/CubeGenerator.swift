@@ -36,6 +36,22 @@ class CubeGenerator: CachedGeometryGenerator {
         let colorMode = stringFromInputs(inputs, name: "Color mode")
         let isRGBColorMode = (colorMode == "RGB")
 
+        let lineColorMode = LineColorMode(rawValue: stringFromInputs(inputs, name: "Line color mode")) ?? .endpointGradient
+        let nearColor = colorFromInputs(inputs, name: "Near color").toSIMD4()
+        let farColor = colorFromInputs(inputs, name: "Far color").toSIMD4()
+        let farDistanceInput = inputSource.getInputWithName(name: "Far distance")
+        let farDistanceInputDelay = inputSource.getInputWithName(name: "Far distance delay")
+        let distanceSteepnessInput = inputSource.getInputWithName(name: "Distance steepness")
+        let distanceSteepnessInputDelay = inputSource.getInputWithName(name: "Distance steepness delay")
+        let distanceOffsetInput = inputSource.getInputWithName(name: "Distance offset")
+        let distanceOffsetInputDelay = inputSource.getInputWithName(name: "Distance offset delay")
+
+        /// `input` as it was `delay` seconds × `cubeTime` ago, like the other delayed inputs.
+        func delayedValue(_ input: SceneInput, delay: SceneInput, cubeTime: Float) -> Float {
+            let delaySeconds = ensureValueIsFloat(delay.getHistoryValue(millisecondsAgo: 0))
+            return ensureValueIsFloat(input.getHistoryValue(millisecondsAgo: Double(delaySeconds * cubeTime) * 1000))
+        }
+
         let size = floatFromInputs(inputs, name: "Size")
         let facesOffsetInput = inputSource.getInputWithName(name: "Face offset")
         let facesOffsetInputDelay = inputSource.getInputWithName(name: "Face offset delay")
@@ -552,6 +568,45 @@ class CubeGenerator: CachedGeometryGenerator {
 
                     let colorTime = (Double(cubeTime) + Double(statefulColorShift)).truncatingRemainder(dividingBy: 1.00001)
 
+                    let brightnessDelayValue = ensureValueIsFloat(
+                        brightnessInputDelay.getHistoryValue(millisecondsAgo: 0)
+                    )
+                    let brightnessValue = brightnessInput.getHistoryValue(
+                        millisecondsAgo: Double(brightnessDelayValue * cubeTime * 1000)
+                    )
+
+                    let saturationDelayValue = ensureValueIsFloat(
+                        saturationInputDelay.getHistoryValue(millisecondsAgo: 0)
+                    )
+                    let saturationValue = saturationInput.getHistoryValue(
+                        millisecondsAgo: Double(saturationDelayValue * cubeTime * 1000)
+                    )
+
+                    let brightnessFloat = ensureValueIsFloat(brightnessValue)
+                    let saturationFloat = ensureValueIsFloat(saturationValue)
+
+                    // Camera-distance colouring of this cube: the near and far colours get the
+                    // cube's brightness and saturation (the same HSL adjustment as the cube
+                    // colour, keeping their alpha), and the distance settings their delays.
+                    var cubeDistanceColoring: LineDistanceColoring?
+                    if lineColorMode == .cameraDistance {
+                        func adjusted(_ color: SIMD4<Float>) -> SIMD4<Float> {
+                            let base = Color(red: Double(color.x), green: Double(color.y), blue: Double(color.z))
+                            let rgb = ColorScale(colors: [base, base], mode: .rgb).color(
+                                at: 0,
+                                saturation: Double(saturationFloat),
+                                brightness: Double(brightnessFloat)
+                            ).toSIMD4()
+                            return SIMD4<Float>(rgb.x, rgb.y, rgb.z, color.w)
+                        }
+                        cubeDistanceColoring = LineDistanceColoring(
+                            nearColor: adjusted(nearColor),
+                            farColor: adjusted(farColor),
+                            farDistance: delayedValue(farDistanceInput, delay: farDistanceInputDelay, cubeTime: cubeTime),
+                            steepness: delayedValue(distanceSteepnessInput, delay: distanceSteepnessInputDelay, cubeTime: cubeTime),
+                            offset: delayedValue(distanceOffsetInput, delay: distanceOffsetInputDelay, cubeTime: cubeTime)
+                        )
+                    }
 
                     for i in 0..<cube.count {
                         cube[i] = cube[i].applyMatrix(combinedMatrix)
@@ -562,23 +617,6 @@ class CubeGenerator: CachedGeometryGenerator {
                         //                    startColor: colorScale.color(at: Double(cubeTime)).toSIMD4(),
                         //                    endColor: colorScale.color(at: Double(cubeTime)).toSIMD4()
                         //                )
-
-                        let brightnessDelayValue = ensureValueIsFloat(
-                            brightnessInputDelay.getHistoryValue(millisecondsAgo: 0)
-                        )
-                        let brightnessValue = brightnessInput.getHistoryValue(
-                            millisecondsAgo: Double(brightnessDelayValue * cubeTime * 1000)
-                        )
-
-                        let saturationDelayValue = ensureValueIsFloat(
-                            saturationInputDelay.getHistoryValue(millisecondsAgo: 0)
-                        )
-                        let saturationValue = saturationInput.getHistoryValue(
-                            millisecondsAgo: Double(saturationDelayValue * cubeTime * 1000)
-                        )
-
-                        let brightnessFloat = ensureValueIsFloat(brightnessValue)
-                        let saturationFloat = ensureValueIsFloat(saturationValue)
 
                         let finalColor: SIMD4<Float>
                         if isRGBColorMode {
@@ -660,6 +698,9 @@ class CubeGenerator: CachedGeometryGenerator {
                             startColor: finalColor,
                             endColor: finalColor
                         )
+                        if let cubeDistanceColoring {
+                            cube[i] = cube[i].setCameraDistanceColors(cubeDistanceColoring)
+                        }
                     }
 
                     // Scene rotation first, then the position, so the construct turns in place

@@ -218,6 +218,14 @@ enum ScriptInputApplier {
                             Float(scriptLine.colorEnd.w)
                         )
                     )
+                    newLine.colorMode = LineColorMode(rawValue: scriptLine.colorMode) ?? .endpointGradient
+                    newLine.distanceColoring = LineDistanceColoring(
+                        nearColor: SIMD4<Float>(scriptLine.nearColor),
+                        farColor: SIMD4<Float>(scriptLine.farColor),
+                        farDistance: Float(scriptLine.farDistance),
+                        steepness: Float(scriptLine.distanceSteepness),
+                        offset: Float(scriptLine.distanceOffset)
+                    )
                     newLines.append(newLine)
                 }
                 input.value = newLines
