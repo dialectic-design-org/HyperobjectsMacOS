@@ -2,9 +2,10 @@
 //  AudioEnvelopePreview.swift
 //  HyperobjectsMacOS
 //
-//  Small white plot in the top right corner of the main render view: the current audio
-//  envelope (sigmoid or freeform) as an input -> output curve, with a marker at the live
-//  audio level. A quick check of the audio processing while performing.
+//  Small white plot in the top right corner of a render view (main and secondary window each
+//  have their own toggle): the current audio envelope (sigmoid or freeform) as an
+//  input -> output curve, with a marker at the live audio level. A quick check of the audio
+//  processing while performing.
 //
 //  Built for low overhead: Core Animation layers updated by a 30 Hz timer that reads the
 //  scene directly. No SwiftUI observation and no redrawing per tick: the curve path is rebuilt
@@ -75,6 +76,34 @@ enum AudioEnvelopePreviewMath {
             if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
         }
         return path
+    }
+}
+
+/// Which render windows show the preview, and where it goes in them.
+enum AudioEnvelopePreviewPlacement {
+    /// Distance from the corner of the rendered image, in points.
+    static let padding: CGFloat = 12
+
+    /// The secondary window (the mirror) follows its own toggle; every other render view
+    /// counts as the main window.
+    static func isShown(role: CodeOverlayRole, inMainWindow: Bool, inSecondaryWindow: Bool) -> Bool {
+        switch role {
+        case .mirror: return inSecondaryWindow
+        case .editor, .none: return inMainWindow
+        }
+    }
+
+    /// Frame of the preview in a render view of `viewSize` (top-left origin): the top right
+    /// corner of the rendered image, so with a fixed render resolution it sits inside the
+    /// image and not on the bars around it. Never starts left of the view.
+    static func frame(in viewSize: CGSize, renderPixelSize: CGSize?) -> CGRect {
+        let image = renderPixelSize.map { RenderResolution.aspectFitRect(content: $0, in: viewSize) }
+            ?? CGRect(origin: .zero, size: viewSize)
+        let size = AudioEnvelopePreviewView.preferredSize
+        return CGRect(x: max(image.maxX - padding - size.width, 0),
+                      y: image.minY + padding,
+                      width: size.width,
+                      height: size.height)
     }
 }
 

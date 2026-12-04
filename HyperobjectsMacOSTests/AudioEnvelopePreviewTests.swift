@@ -90,6 +90,51 @@ struct AudioEnvelopePreviewTests {
     }
 
     @Test func previewIsOffByDefault() {
-        #expect(RenderConfigurations().showAudioEnvelopePreview == false)
+        let configs = RenderConfigurations()
+        #expect(configs.showAudioEnvelopePreview == false)
+        #expect(configs.showAudioEnvelopePreviewInSecondaryWindow == false)
+    }
+
+    @Test func eachRenderWindowFollowsItsOwnPreviewToggle() {
+        let shown = AudioEnvelopePreviewPlacement.isShown
+        // Main window only.
+        #expect(shown(.editor, true, false))
+        #expect(!shown(.mirror, true, false))
+        // Secondary window only.
+        #expect(!shown(.editor, false, true))
+        #expect(shown(.mirror, false, true))
+        // Both, and neither.
+        #expect(shown(.editor, true, true) && shown(.mirror, true, true))
+        #expect(!shown(.editor, false, false) && !shown(.mirror, false, false))
+        // A render view without a code overlay role counts as the main window.
+        #expect(shown(.none, true, false))
+        #expect(!shown(.none, false, true))
+    }
+
+    @Test func previewSitsInTheTopRightCornerOfTheWindow() {
+        let size = AudioEnvelopePreviewView.preferredSize
+        let padding = AudioEnvelopePreviewPlacement.padding
+        let frame = AudioEnvelopePreviewPlacement.frame(in: CGSize(width: 800, height: 600), renderPixelSize: nil)
+        #expect(frame == CGRect(x: 800 - padding - size.width, y: padding, width: size.width, height: size.height))
+    }
+
+    @Test func previewSitsInsideTheImageWhenAFixedResolutionAddsBars() {
+        let size = AudioEnvelopePreviewView.preferredSize
+        let padding = AudioEnvelopePreviewPlacement.padding
+
+        // Square image in a wide window: bars left and right (image spans x 350...1250).
+        let pillarbox = AudioEnvelopePreviewPlacement.frame(in: CGSize(width: 1600, height: 900),
+                                                            renderPixelSize: CGSize(width: 2048, height: 2048))
+        #expect(pillarbox.origin == CGPoint(x: 1250 - padding - size.width, y: padding))
+
+        // Wide image in a square window: bars above and below (image spans y 200...600).
+        let letterbox = AudioEnvelopePreviewPlacement.frame(in: CGSize(width: 800, height: 800),
+                                                            renderPixelSize: CGSize(width: 1920, height: 960))
+        #expect(letterbox.origin == CGPoint(x: 800 - padding - size.width, y: 200 + padding))
+        #expect(letterbox.size == size)
+
+        // A view too narrow for the preview keeps it at the left edge rather than past it.
+        let narrow = AudioEnvelopePreviewPlacement.frame(in: CGSize(width: 100, height: 300), renderPixelSize: nil)
+        #expect(narrow.minX == 0)
     }
 }

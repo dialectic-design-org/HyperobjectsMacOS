@@ -56,8 +56,13 @@ struct RenderConfigurationsView: View {
                     )
                     
                     Toggle(
-                        "Show audio envelope preview",
+                        "Show audio envelope preview (main window)",
                         isOn: $renderConfigurations.showAudioEnvelopePreview
+                    )
+
+                    Toggle(
+                        "Show audio envelope preview (secondary window)",
+                        isOn: $renderConfigurations.showAudioEnvelopePreviewInSecondaryWindow
                     )
                 }
 

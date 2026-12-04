@@ -66,9 +66,12 @@ class RenderConfigurations: ObservableObject {
                       height: RenderResolution.clampPixels(renderPixelHeight))
     }
 
-    /// Small white plot in the top right corner of the main render view: the audio envelope
-    /// curve with the live input -> output level. Screen only, not part of the Syphon output.
+    /// Small white plot in the top right corner of a render view: the audio envelope curve
+    /// with the live input -> output level. Screen only, not part of the Syphon output or
+    /// recordings. One toggle per render window: this one is the main window.
     @Published var showAudioEnvelopePreview: Bool = false
+    /// The same preview in the secondary render window.
+    @Published var showAudioEnvelopePreviewInSecondaryWindow: Bool = false
 
     // MARK: Live code overlay (not per-scene overridable: these are performance settings)
     @Published var showCodeOverlay: Bool = false

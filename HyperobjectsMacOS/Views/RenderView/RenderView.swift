@@ -154,15 +154,21 @@ struct RenderView: View {
                     .allowsHitTesting(false)
             }
 
-            // Audio envelope preview, top right. Main window only: the mirror window is what
-            // the audience sees. Drawn by layers on a timer, so it adds no SwiftUI updates.
-            if renderConfigs.showAudioEnvelopePreview && codeOverlayRole != .mirror {
-                AudioEnvelopePreview(scene: currentScene)
-                    .frame(width: AudioEnvelopePreviewView.preferredSize.width,
-                           height: AudioEnvelopePreviewView.preferredSize.height)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .allowsHitTesting(false)
+            // Audio envelope preview, top right of the rendered image. Main and secondary
+            // window each have their own toggle. Screen only (not in Syphon or recordings).
+            // Drawn by layers on a timer, so it adds no SwiftUI updates.
+            if AudioEnvelopePreviewPlacement.isShown(
+                role: codeOverlayRole,
+                inMainWindow: renderConfigs.showAudioEnvelopePreview,
+                inSecondaryWindow: renderConfigs.showAudioEnvelopePreviewInSecondaryWindow) {
+                GeometryReader { geometry in
+                    let frame = AudioEnvelopePreviewPlacement.frame(
+                        in: geometry.size, renderPixelSize: renderConfigs.fixedRenderPixelSize)
+                    AudioEnvelopePreview(scene: currentScene)
+                        .frame(width: frame.width, height: frame.height)
+                        .offset(x: frame.minX, y: frame.minY)
+                }
+                .allowsHitTesting(false)
             }
         }
         .frame(width: locked?.size.width, height: locked?.size.height)
