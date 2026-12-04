@@ -102,11 +102,52 @@ inline bool clipLine1D(float p, float q, thread float& t_min, thread float& t_ma
 
 
 // ---------------------------------------------------------------------------------
+// Per-endpoint values of a segment that are interpolated when the segment is clipped or
+// cut into pieces, so a clipped end keeps the value of the point it was moved to.
+// ---------------------------------------------------------------------------------
+struct SegEndAttributes {
+    float4 color;
+    float  halfWidthPx;
+};
+
+[[clang::always_inline]]
+inline SegEndAttributes mixAttributes(SegEndAttributes a, SegEndAttributes b, float t) {
+    SegEndAttributes r;
+    r.color       = mix(a.color, b.color, t);
+    r.halfWidthPx = mix(a.halfWidthPx, b.halfWidthPx, t);
+    return r;
+}
+
+// Moves an end that lies behind the near plane onto it, together with its attributes.
+// Returns false when both ends are behind the near plane (nothing to draw).
+[[clang::always_inline]]
+inline bool clipToNearPlane(thread float4& c0, thread float4& c1,
+                            thread SegEndAttributes& a0, thread SegEndAttributes& a1) {
+    const float4 o0 = c0, o1 = c1;
+    const SegEndAttributes oa0 = a0, oa1 = a1;
+    if (o0.w < W_NEAR_CLIP && o1.w < W_NEAR_CLIP) return false;
+    if (o0.w < W_NEAR_CLIP) {
+        const float t = (W_NEAR_CLIP - o0.w) / (o1.w - o0.w);
+        c0 = mix(o0, o1, t);
+        a0 = mixAttributes(oa0, oa1, t);
+    }
+    if (o1.w < W_NEAR_CLIP) {
+        const float t = (W_NEAR_CLIP - o1.w) / (o0.w - o1.w);
+        c1 = mix(o1, o0, t);
+        a1 = mixAttributes(oa1, oa0, t);
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------------
 // Full Liang-Barsky clipping in 4D homogeneous coordinates
 // Rejects lines fully outside the view frustum and clips lines that are partially inside.
+// The attributes of a moved end are interpolated with the same parameter.
 // ---------------------------------------------------------------------------------
 [[clang::always_inline]]
-bool liangBarskyClip(thread float4& p0c, thread float4& p1c, float2 rad_ndc) {
+bool liangBarskyClip(thread float4& p0c, thread float4& p1c,
+                     thread SegEndAttributes& a0, thread SegEndAttributes& a1,
+                     float2 rad_ndc) {
     float t_min = 0.0f;
     float t_max = 1.0f;
     float4 dp = p1c - p0c;
@@ -126,12 +167,15 @@ bool liangBarskyClip(thread float4& p0c, thread float4& p1c, float2 rad_ndc) {
     // Bottom plane: y >= -w * expand.y
     if (!clipLine1D(-dp.y - dp.w * expand.y, p0c.w * expand.y + p0c.y, t_min, t_max)) return false; // CORRECTED
 
-    // If clipping occurred, update the endpoints
+    // If clipping occurred, update the endpoints (both from the unclipped start)
+    const SegEndAttributes oa0 = a0, oa1 = a1;
     if (t_max < 1.0f) {
         p1c = p0c + dp * t_max;
+        a1 = mixAttributes(oa0, oa1, t_max);
     }
     if (t_min > 0.0f) {
         p0c = p0c + dp * t_min;
+        a0 = mixAttributes(oa0, oa1, t_min);
     }
 
     return true; // Line is visible
@@ -507,26 +551,17 @@ kernel void transformAndBinLinear(
     float4 p0c = MVP * S.p0_world;
     float4 p1c = MVP * S.p1_world;
 
-    // [... existing clipping logic unchanged ...]
-    if (p0c.w < W_NEAR_CLIP && p1c.w < W_NEAR_CLIP) return;
+    // Colour and width of each end; clipping moves them along with the ends.
+    SegEndAttributes a0 = { S.colorStartCenter, S.halfWidthStartPx };
+    SegEndAttributes a1 = { S.colorEndCenter,   S.halfWidthEndPx };
 
-    float4 original_p0c = p0c;
-    float4 original_p1c = p1c;
-
-    if (original_p0c.w < W_NEAR_CLIP) {
-        float t = (W_NEAR_CLIP - original_p0c.w) / (original_p1c.w - original_p0c.w);
-        p0c = mix(original_p0c, original_p1c, t);
-    }
-    if (original_p1c.w < W_NEAR_CLIP) {
-        float t = (W_NEAR_CLIP - original_p1c.w) / (original_p0c.w - original_p1c.w);
-        p1c = mix(original_p1c, original_p0c, t);
-    }
+    if (!clipToNearPlane(p0c, p1c, a0, a1)) return;
 
     float radMax = max(S.halfWidthStartPx, S.halfWidthEndPx) + U.antiAliasPx + max(U.bandFieldMaxOffsetPx, 0.0f);
     float2 view = float2(U.viewWidth, U.viewHeight);
     float2 rad_ndc = radMax * 2.0 / view;
 
-    if (!liangBarskyClip(p0c, p1c, rad_ndc)) {
+    if (!liangBarskyClip(p0c, p1c, a0, a1, rad_ndc)) {
         return;
     }
 
@@ -568,14 +603,14 @@ kernel void transformAndBinLinear(
 
         outSegs[idx].p0_ss = p0ss;
         outSegs[idx].p1_ss = p1ss;
-        outSegs[idx].halfWidthStartPx = S.halfWidthStartPx;
-        outSegs[idx].halfWidthEndPx = S.halfWidthEndPx;
+        outSegs[idx].halfWidthStartPx = a0.halfWidthPx;
+        outSegs[idx].halfWidthEndPx = a1.halfWidthPx;
         outSegs[idx].aaPx = U.antiAliasPx;
         outSegs[outIdx].noiseFloor = S.noiseFloor;
         outSegs[idx].bboxMinSS = mn;
         outSegs[idx].bboxMaxSS = mx;
-        outSegs[idx].colorStartCenter = S.colorStartCenter;
-        outSegs[idx].colorEndCenter   = S.colorEndCenter;
+        outSegs[idx].colorStartCenter = a0.color;
+        outSegs[idx].colorEndCenter   = a1.color;
         outSegs[idx].z0_clip = p0c.z; outSegs[idx].w0_clip = p0c.w;
         outSegs[idx].z1_clip = p1c.z; outSegs[idx].w1_clip = p1c.w;
         outSegs[idx].pathID  = S.pathID;
@@ -711,28 +746,28 @@ kernel void transformAndBinQuadratic(
 
     float t = 0.0f;
 
+    // Colour and width at curve parameter t.
+    auto attributesAt = [&](float tc) {
+        SegEndAttributes a;
+        a.color       = mix(S.colorStartCenter, S.colorEndCenter, tc);
+        a.halfWidthPx = mix(S.halfWidthStartPx, S.halfWidthEndPx, tc);
+        return a;
+    };
+    SegEndAttributes prevA = attributesAt(0.0f);
+
     for (uint i = 0; i < N; i++) {
         float tn = min(1.0f, t + dt);
         float4 currC = evalBezierH(p0c, p1c, p2c, tn);
+        SegEndAttributes currA = attributesAt(tn);
 
         float4 c0 = prevC;
         float4 c1 = currC;
+        SegEndAttributes a0 = prevA;
+        SegEndAttributes a1 = currA;
 
-        float4 original_c0 = c0;
-        float4 original_c1 = c1;
-
-        // Stabilize before Liang-Barsky
-        if (original_c0.w < W_NEAR_CLIP && original_c1.w < W_NEAR_CLIP) { /* drop */ }
-        if (original_c0.w < W_NEAR_CLIP) {
-            float tW = (W_NEAR_CLIP - original_c0.w) / (original_c1.w - original_c0.w + 1e-20f);
-            c0 = mix(original_c0, original_c1, tW);
-        }
-        if (original_c1.w < W_NEAR_CLIP) {
-            float tW = (W_NEAR_CLIP - original_c1.w) / (original_c0.w - original_c1.w + 1e-20f);
-            c1 = mix(original_c1, original_c0, tW);
-        }
-
-        bool visible = liangBarskyClip(c0, c1, rad_ndc);
+        // Stabilize before Liang-Barsky; a piece entirely behind the near plane is dropped
+        bool visible = clipToNearPlane(c0, c1, a0, a1)
+                    && liangBarskyClip(c0, c1, a0, a1, rad_ndc);
 
         if (visible) {
 
@@ -742,6 +777,9 @@ kernel void transformAndBinQuadratic(
                 float4 tmp = c0;
                 c0 = c1;
                 c1 = tmp;
+                SegEndAttributes tmpA = a0;
+                a0 = a1;
+                a1 = tmpA;
             }
 
             float2 s0 = clipToScreen(c0, view);
@@ -758,15 +796,14 @@ kernel void transformAndBinQuadratic(
                 if (outIdx < alloc->capacity) {
                     outSegs[outIdx].p0_ss = s0;
                     outSegs[outIdx].p1_ss = s1;
-                    // TODO: INTERPOLATE
-                    outSegs[outIdx].halfWidthStartPx = mix(S.halfWidthStartPx, S.halfWidthEndPx, t);
-                    outSegs[outIdx].halfWidthEndPx = mix(S.halfWidthStartPx, S.halfWidthEndPx, tn);
+                    outSegs[outIdx].halfWidthStartPx = a0.halfWidthPx;
+                    outSegs[outIdx].halfWidthEndPx = a1.halfWidthPx;
                     outSegs[outIdx].aaPx = U.antiAliasPx;
                     outSegs[outIdx].noiseFloor = S.noiseFloor;
                     outSegs[outIdx].bboxMinSS = mn;
                     outSegs[outIdx].bboxMaxSS = mx;
-                    outSegs[outIdx].colorStartCenter = mix(S.colorStartCenter, S.colorEndCenter, t);
-                    outSegs[outIdx].colorEndCenter = mix(S.colorStartCenter, S.colorEndCenter, tn);
+                    outSegs[outIdx].colorStartCenter = a0.color;
+                    outSegs[outIdx].colorEndCenter = a1.color;
 
                     outSegs[outIdx].z0_clip = c0.z;
                     outSegs[outIdx].w0_clip = c0.w;
@@ -794,6 +831,7 @@ kernel void transformAndBinQuadratic(
             }
         }
         prevC = currC;
+        prevA = currA;
         t = tn;
     }
 }
@@ -850,35 +888,36 @@ kernel void transformAndBinCubic(
     float t  = 0.0f;
     float4 prevC = p0c;
 
+    // Colour and width at curve parameter t.
+    auto attributesAt = [&](float tc) {
+        SegEndAttributes a;
+        a.color       = mix(S.colorStartCenter, S.colorEndCenter, tc);
+        a.halfWidthPx = mix(S.halfWidthStartPx, S.halfWidthEndPx, tc);
+        return a;
+    };
+    SegEndAttributes prevA = attributesAt(0.0f);
+
     for (uint i = 0; i < N; i++) {
         const float tn = min(1.0f, t + dt);
         const float4 currC = evalBezierH(p0c, p1c, p2c, p3c, tn);
+        const SegEndAttributes currA = attributesAt(tn);
 
         // Clip the clip-space segment against expanded clip box
         float4 c0 = prevC;
         float4 c1 = currC;
+        SegEndAttributes a0 = prevA;
+        SegEndAttributes a1 = currA;
 
-        float4 original_c0 = c0;
-        float4 original_c1 = c1;
-
-
-        // Stabilize before Liang-Barsky
-        if (original_c0.w < W_NEAR_CLIP && original_c1.w < W_NEAR_CLIP) { /* drop */ }
-        if (original_c0.w < W_NEAR_CLIP) {
-            float tW = (W_NEAR_CLIP - original_c0.w) / (original_c1.w - original_c0.w + 1e-20f);
-            c0 = mix(original_c0, original_c1, tW);
-        }
-        if (original_c1.w < W_NEAR_CLIP) {
-            float tW = (W_NEAR_CLIP - original_c1.w) / (original_c0.w - original_c1.w + 1e-20f);
-            c1 = mix(original_c1, original_c0, tW);
-        }
-
-
-        if (liangBarskyClip(c0, c1, rad_ndc)) {
-            // Direction rule: if exactly one endpoint is truly inside (no expansion), start from the inside
+        // Stabilize before Liang-Barsky; a piece entirely behind the near plane is dropped
+        if (clipToNearPlane(c0, c1, a0, a1) && liangBarskyClip(c0, c1, a0, a1, rad_ndc)) {
+            // Direction rule: if exactly one endpoint is truly inside (no expansion), start from the inside.
+            // The colour and width swap with the ends.
              const bool in0 = isInsideClipNoExpand(c0);
              const bool in1 = isInsideClipNoExpand(c1);
-             if (!in0 && in1) { float4 tmp = c0; c0 = c1; c1 = tmp; }
+             if (!in0 && in1) {
+                 float4 tmp = c0; c0 = c1; c1 = tmp;
+                 SegEndAttributes tmpA = a0; a0 = a1; a1 = tmpA;
+             }
 
             // Project clipped endpoints to screen space
             const float2 s0 = clipToScreen(c0, view);
@@ -898,15 +937,14 @@ kernel void transformAndBinCubic(
                     // Emit the *clipped* linear piece in screen space
                     outSegs[outIdx].p0_ss       = s0;
                     outSegs[outIdx].p1_ss       = s1;
-                    // TODO: INTERPOLATE
-                    outSegs[outIdx].halfWidthStartPx = mix(S.halfWidthStartPx, S.halfWidthEndPx, t);
-                    outSegs[outIdx].halfWidthEndPx = mix(S.halfWidthStartPx, S.halfWidthEndPx, tn);
+                    outSegs[outIdx].halfWidthStartPx = a0.halfWidthPx;
+                    outSegs[outIdx].halfWidthEndPx = a1.halfWidthPx;
                     outSegs[outIdx].aaPx        = U.antiAliasPx;
                     outSegs[outIdx].noiseFloor = S.noiseFloor;
                     outSegs[outIdx].bboxMinSS   = mn;
                     outSegs[outIdx].bboxMaxSS   = mx;
-                    outSegs[outIdx].colorStartCenter = mix(S.colorStartCenter, S.colorEndCenter, t);
-                    outSegs[outIdx].colorEndCenter  = mix(S.colorStartCenter, S.colorEndCenter, tn);
+                    outSegs[outIdx].colorStartCenter = a0.color;
+                    outSegs[outIdx].colorEndCenter  = a1.color;
 
                     outSegs[outIdx].z0_clip = c0.z;
                     outSegs[outIdx].w0_clip = c0.w;
@@ -940,6 +978,7 @@ kernel void transformAndBinCubic(
             }
         }
         prevC = currC;
+        prevA = currA;
         t = tn;
     }
 }
