@@ -425,7 +425,6 @@ struct PostProcessShaderTests {
         #expect(workspace.shader.style.fontSize == 31)
         workspace.shader.style.placement = .right
         #expect(workspace.javascript.style.placement == .right)
-        #expect(workspace.javascript.overlayState === workspace.shader.overlayState)
     }
 
     @Test func metalHighlighterColorsTypesKeywordsAndComments() {

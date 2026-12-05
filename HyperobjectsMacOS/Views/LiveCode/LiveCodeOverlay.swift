@@ -29,6 +29,9 @@ struct LiveCodeOverlay: View {
     let role: CodeOverlayRole
     let output: CodeOverlayOutput
     let features: LiveCodeOverlayFeatures
+    /// This window's burned-in overlay: the editor publishes its layout here and this window's
+    /// renderer draws it. nil: nothing is burned in from this overlay.
+    var windowOverlay: LiveCodeWindowOverlay? = nil
 
     var body: some View {
         GeometryReader { geo in
@@ -46,7 +49,8 @@ struct LiveCodeOverlay: View {
                     session: session,
                     isEditable: role == .editor,
                     isInvisibleInputSurface: output == .burnedIn,
-                    features: features
+                    features: features,
+                    windowOverlay: windowOverlay
                 )
                 .frame(maxHeight: .infinity)
                 // Performer only: an overlay, so the editor keeps its size and the burned-in
@@ -72,7 +76,9 @@ struct LiveCodeOverlay: View {
                                               showsConsole: features.console)
                 }
 
-                if role == .editor || session.style.showStatusInMirror {
+                // The mirror's strip is screen only: the rasterizer does not draw it, so in
+                // burned-in mode the secondary window shows exactly the published frame.
+                if role == .editor || (session.style.showStatusInMirror && output == .screen) {
                     LiveCodeStatusStrip(session: session)
                 }
             }
@@ -84,10 +90,10 @@ struct LiveCodeOverlay: View {
         .allowsHitTesting(role == .editor)
     }
 
+    /// Where this window's RenderView sits in its window, for the burned-in snapshot.
     private func publishGeometry(_ geo: GeometryProxy) {
-        guard role == .editor else { return }
         let frame = geo.frame(in: .global)
-        session.publishOverlayGeometry(origin: frame.origin, viewSize: frame.size)
+        windowOverlay?.geometry = LiveCodeOverlayGeometry(origin: frame.origin, viewSize: frame.size)
     }
 }
 

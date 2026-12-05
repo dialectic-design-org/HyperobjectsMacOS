@@ -81,6 +81,8 @@ struct LiveCodeEditorView: NSViewRepresentable {
     /// input surface (typing, selection, undo, IME keep working).
     var isInvisibleInputSurface: Bool = false
     var features = LiveCodeOverlayFeatures()
+    /// Burned-in mode: where this window's snapshot goes (laid out at this window's size).
+    var windowOverlay: LiveCodeWindowOverlay? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(session: session) }
 
@@ -133,6 +135,11 @@ struct LiveCodeEditorView: NSViewRepresentable {
         coordinator.scrollView = scrollView
         coordinator.ruler = ruler
         coordinator.attachObservers()
+        windowOverlay?.geometryDidChange = { [weak coordinator] in coordinator?.publishSnapshotIfNeeded() }
+        // The first publish (end of updateNSView) comes before the view is in its window and
+        // has nothing to measure; publish again once it is, so a window that has just opened
+        // shows the code without waiting for an edit.
+        DispatchQueue.main.async { [weak coordinator] in coordinator?.publishSnapshotIfNeeded() }
 
         coordinator.applyStyle(session.style)
         coordinator.syncText(session.text)
@@ -364,16 +371,18 @@ struct LiveCodeEditorView: NSViewRepresentable {
 
         // MARK: Burned-in snapshot
 
+        /// Both windows publish their own layout: the editor with its own caret, the mirror
+        /// with the performer's caret (and its own scroll position, which follows it).
         func publishSnapshotIfNeeded() {
-            guard let parent, parent.isEditable, parent.isInvisibleInputSurface,
+            guard let parent, parent.isInvisibleInputSurface, let windowOverlay = parent.windowOverlay,
                   let tv = textView, let storage = tv.textStorage, let sv = scrollView,
-                  let textRect = visibleTextRectInRenderView() else { return }
+                  let geometry = windowOverlay.geometry,
+                  let textRect = visibleTextRectInRenderView(geometry: geometry) else { return }
             let text = storage.copy() as? NSAttributedString ?? NSAttributedString()
             let style = session.style
             let features = parent.features
-            let geometry = session.overlayGeometry
             let snapshotFields = (
-                caret: tv.selectedRange(),
+                caret: parent.isEditable ? tv.selectedRange() : session.selectedRange,
                 inset: tv.textContainerInset,
                 containerWidth: tv.textContainer?.size.width ?? textRect.width,
                 padding: tv.textContainer?.lineFragmentPadding ?? 5,
@@ -385,14 +394,14 @@ struct LiveCodeEditorView: NSViewRepresentable {
             let console = features.console ? session.info.consoleTail : []
             let readout = features.inputReadout ? session.info.inputReadout : []
             let tint = flashTint
-            session.overlayState.publish { version in
+            windowOverlay.state.publish { version in
                 LiveCodeOverlaySnapshot(
                     version: version,
                     attributedText: text,
                     caretRange: snapshotFields.caret,
                     errorLine: errorLine,
                     errorMessage: errorMessage,
-                    viewSize: geometry?.viewSize ?? .zero,
+                    viewSize: geometry.viewSize,
                     textRect: textRect,
                     textInset: snapshotFields.inset,
                     containerWidth: snapshotFields.containerWidth,
@@ -411,9 +420,9 @@ struct LiveCodeEditorView: NSViewRepresentable {
 
         /// The scroll view's visible text area (clip view, excluding the ruler) in the
         /// RenderView's point space with a top-left origin.
-        private func visibleTextRectInRenderView() -> CGRect? {
+        private func visibleTextRectInRenderView(geometry: LiveCodeOverlayGeometry) -> CGRect? {
             guard let sv = scrollView, let content = sv.window?.contentView,
-                  let geometry = session.overlayGeometry, geometry.viewSize.width > 0 else { return nil }
+                  geometry.viewSize.width > 0 else { return nil }
             let clip = sv.contentView
             var rect = clip.convert(clip.bounds, to: content)
             if !content.isFlipped {

@@ -88,7 +88,7 @@ struct HyperobjectsMacOSApp: App {
                 .environment(\.postProcessManager, postProcessManager)
                 .environment(\.renderRecorder, recorder)
                 .modifier(LiveCodeAppBindings(
-                    session: liveCodeWorkspace.javascript,
+                    workspace: liveCodeWorkspace,
                     jsEngine: jsEngine,
                     renderConfigs: renderConfigurations,
                     readoutSource: { [weak midiManager] in

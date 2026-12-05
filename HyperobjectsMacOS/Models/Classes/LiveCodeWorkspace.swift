@@ -4,7 +4,7 @@
 //
 //  The two live-code buffers: the JS script and the post-process shader. The code overlay
 //  shows one of them (RenderConfigurations.activeCodeTarget). Both share the overlay style
-//  and the burned-in overlay state, so switching does not move the layout.
+//  and each window's burned-in overlay, so switching does not move the layout.
 //
 
 import SwiftUI
@@ -19,8 +19,10 @@ enum LiveCodeTarget: String, CaseIterable, Identifiable {
 }
 
 final class LiveCodeWorkspace: ObservableObject {
-    /// Written by whichever editor is visible; read by the renderers (burned-in mode).
-    let overlayState = LiveCodeOverlayState()
+    /// Burned-in code per render window (main: the editor, secondary: the mirror). Each
+    /// window lays the code out at its own size, so resizing one never rescales the other.
+    let mainWindowOverlay = LiveCodeWindowOverlay()
+    let secondaryWindowOverlay = LiveCodeWindowOverlay()
     let javascript: LiveCodeSession
     let shader: LiveCodeSession
     /// Watches the attached shader file (the JS file has the App's FileMonitor).
@@ -29,8 +31,8 @@ final class LiveCodeWorkspace: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
 
     init() {
-        javascript = LiveCodeSession(language: .javascript, overlayState: overlayState)
-        shader = LiveCodeSession(language: .metal, overlayState: overlayState)
+        javascript = LiveCodeSession(language: .javascript)
+        shader = LiveCodeSession(language: .metal)
         shader.evaluationMode = .onSave
         // Default shader: passes the input through. Compiled the first time the shader
         // editor is shown (PostProcessAppBindings) or when evaluated.
@@ -62,6 +64,21 @@ final class LiveCodeWorkspace: ObservableObject {
 
     func session(for target: LiveCodeTarget) -> LiveCodeSession {
         target == .shader ? shader : javascript
+    }
+
+    /// The burned-in overlay of the render window with this role (nil: no code overlay).
+    func windowOverlay(for role: CodeOverlayRole) -> LiveCodeWindowOverlay? {
+        switch role {
+        case .editor: return mainWindowOverlay
+        case .mirror: return secondaryWindowOverlay
+        case .none: return nil
+        }
+    }
+
+    /// Drops the burned-in snapshots of both windows (burned-in mode or the overlay turned off).
+    func clearBurnedInOverlays() {
+        mainWindowOverlay.state.clear()
+        secondaryWindowOverlay.state.clear()
     }
 
     /// Replaces the shader buffer with an example (as an unsaved scratch buffer, so an attached

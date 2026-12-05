@@ -90,9 +90,8 @@ enum LiveCodeLanguage {
 final class LiveCodeSession: ObservableObject {
     let language: LiveCodeLanguage
 
-    init(language: LiveCodeLanguage = .javascript, overlayState: LiveCodeOverlayState = LiveCodeOverlayState()) {
+    init(language: LiveCodeLanguage = .javascript) {
         self.language = language
-        self.overlayState = overlayState
     }
 
     // MARK: Buffer
@@ -137,14 +136,6 @@ final class LiveCodeSession: ObservableObject {
     /// Injected by the App. Runs `script` through the regular JSEngineManager path and calls
     /// `done(nil)` on success or `done(error)` on a syntax/runtime error.
     var evaluator: ((_ script: String, _ done: @escaping (LiveCodeError?) -> Void) -> Void)?
-
-    /// Thread-safe snapshot for the Metal rasterizer (burned-in output mode). Shared by the JS
-    /// and shader sessions: only the visible editor publishes into it.
-    let overlayState: LiveCodeOverlayState
-
-    /// Where the editor's RenderView sits in its window. Not @Published: no view depends on
-    /// it; the editor reads it when publishing snapshots for the burned-in mode.
-    private(set) var overlayGeometry: LiveCodeOverlayGeometry?
 
     private var liveDebounce: DispatchWorkItem?
 
@@ -288,13 +279,6 @@ final class LiveCodeSession: ObservableObject {
     func updateConsoleTail(_ tail: [String]) { info.updateConsoleTail(tail) }
 
     func updateInputReadout(_ rows: [LiveCodeReadoutRow]) { info.updateInputReadout(rows) }
-
-    // MARK: Overlay geometry (burned-in mode)
-
-    /// `origin` is the RenderView's top-left in window coordinates (SwiftUI `.global`).
-    func publishOverlayGeometry(origin: CGPoint, viewSize: CGSize) {
-        overlayGeometry = LiveCodeOverlayGeometry(origin: origin, viewSize: viewSize)
-    }
 }
 
 final class LiveCodeInfoModel: ObservableObject {
@@ -456,4 +440,21 @@ final class LiveCodeOverlayState {
         lock.lock(); defer { lock.unlock() }
         return snapshot
     }
+}
+
+/// The burned-in code of one render window. Each window's editor lays the code out at that
+/// window's size and publishes it here; that window's renderer draws only this snapshot. The
+/// JS and shader editors of a window share it (only the visible one publishes), so switching
+/// between them does not move the layout.
+final class LiveCodeWindowOverlay {
+    /// Written on main, read from the render thread.
+    let state = LiveCodeOverlayState()
+    /// Where the window's RenderView sits in its window. Main thread only, and not observed:
+    /// the editor reads it when it publishes a snapshot.
+    var geometry: LiveCodeOverlayGeometry? {
+        didSet { if geometry != oldValue { geometryDidChange?() } }
+    }
+    /// Set by the window's visible editor, to republish its snapshot when the window is resized
+    /// (the editor's own frame notification can arrive before the new geometry does).
+    var geometryDidChange: (() -> Void)?
 }

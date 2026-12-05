@@ -80,7 +80,8 @@ struct RenderView: View {
                 renderConfigs: renderConfigs,
                 videoStreamManager: videoStreamManager,
                 bandFieldManager: bandFieldManager,
-                liveCodeOverlayState: liveCodeWorkspace?.overlayState,
+                // This window's own burned-in code (laid out at this window's size).
+                liveCodeOverlayState: liveCodeWorkspace?.windowOverlay(for: codeOverlayRole)?.state,
                 postProcess: postProcessManager,
                 sizing: DrawableSizing(fixedPixelSize: renderConfigs.fixedRenderPixelSize,
                                        filter: renderConfigs.renderScalingFilter),
@@ -125,9 +126,10 @@ struct RenderView: View {
                 }.padding(8)
             }
 
-            // In burned-in mode the mirror's own renderer draws the code, so no SwiftUI layer.
-            if let liveCodeWorkspace, renderConfigs.showCodeOverlay && codeOverlayRole != .none
-                && !(renderConfigs.codeOverlayOutput == .burnedIn && codeOverlayRole == .mirror) {
+            // Both windows lay out the code at their own size. In burned-in mode the editor is
+            // an invisible layout (and, in the main window, input) surface and this window's
+            // renderer draws the code from it.
+            if let liveCodeWorkspace, renderConfigs.showCodeOverlay && codeOverlayRole != .none {
                 let target = renderConfigs.activeCodeTarget
                 LiveCodeOverlay(
                     session: liveCodeWorkspace.session(for: target),
@@ -139,7 +141,8 @@ struct RenderView: View {
                         console: renderConfigs.showCodeConsole,
                         // The readout shows the JS inputState.
                         inputReadout: renderConfigs.showCodeInputReadout && target == .javascript
-                    )
+                    ),
+                    windowOverlay: liveCodeWorkspace.windowOverlay(for: codeOverlayRole)
                 )
                 // A new editor (NSTextView + coordinator) per target: the coordinator is bound
                 // to its session.

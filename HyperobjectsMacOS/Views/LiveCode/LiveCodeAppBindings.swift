@@ -11,13 +11,15 @@ import SwiftUI
 import Combine
 
 struct LiveCodeAppBindings: ViewModifier {
-    let session: LiveCodeSession
+    let workspace: LiveCodeWorkspace
     let jsEngine: JSEngineManager
     @ObservedObject var renderConfigs: RenderConfigurations
     /// Current inputState for the readout panel (thread-safe cache owned by the App).
     let readoutSource: () -> [String: StateValue]
 
     @State private var readoutTimer: Timer?
+
+    private var session: LiveCodeSession { workspace.javascript }
 
     func body(content: Content) -> some View {
         content
@@ -74,7 +76,7 @@ struct LiveCodeAppBindings: ViewModifier {
 
     private func clearBurnedInStateIfUnused() {
         if !(renderConfigs.showCodeOverlay && renderConfigs.codeOverlayOutput == .burnedIn) {
-            session.overlayState.clear()
+            workspace.clearBurnedInOverlays()
         }
     }
 }
