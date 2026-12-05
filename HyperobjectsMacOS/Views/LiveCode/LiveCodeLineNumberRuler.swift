@@ -28,8 +28,11 @@ final class LiveCodeLineNumberRuler: NSRulerView {
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = textView
         updateThickness()
-        NotificationCenter.default.addObserver(self, selector: #selector(textDidChange),
-                                               name: NSText.didChangeNotification, object: textView)
+        // The buffer can be edited from the other render window's editor (shared storage), so
+        // watch the storage rather than this text view.
+        NotificationCenter.default.addObserver(self, selector: #selector(bufferDidChange),
+                                               name: NSTextStorage.didProcessEditingNotification,
+                                               object: textView.textStorage)
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -39,9 +42,13 @@ final class LiveCodeLineNumberRuler: NSRulerView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
 
-    @objc private func textDidChange() {
-        updateThickness()
-        needsDisplay = true
+    /// Posted while the storage processes the edit, before layout: changing the gutter width
+    /// then would re-tile the scroll view mid-edit, so do it on the next turn.
+    @objc private func bufferDidChange() {
+        DispatchQueue.main.async { [weak self] in
+            self?.updateThickness()
+            self?.needsDisplay = true
+        }
     }
 
     /// Gutter width for the current line count (grows past 99, 999, ...).

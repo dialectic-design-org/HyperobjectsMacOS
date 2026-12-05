@@ -19,20 +19,22 @@ enum LiveCodeTarget: String, CaseIterable, Identifiable {
 }
 
 final class LiveCodeWorkspace: ObservableObject {
-    /// Burned-in code per render window (main: the editor, secondary: the mirror). Each
-    /// window lays the code out at its own size, so resizing one never rescales the other.
+    /// Burned-in code per render window. Each window lays the code out at its own size, so
+    /// resizing one never rescales the other.
     let mainWindowOverlay = LiveCodeWindowOverlay()
     let secondaryWindowOverlay = LiveCodeWindowOverlay()
     let javascript: LiveCodeSession
     let shader: LiveCodeSession
+    /// The active editor across both buffers and both windows.
+    let editorFocus = LiveCodeEditorFocus()
     /// Watches the attached shader file (the JS file has the App's FileMonitor).
     let shaderFileMonitor = FileMonitor()
 
     private var cancellables: Set<AnyCancellable> = []
 
     init() {
-        javascript = LiveCodeSession(language: .javascript)
-        shader = LiveCodeSession(language: .metal)
+        javascript = LiveCodeSession(language: .javascript, editorFocus: editorFocus)
+        shader = LiveCodeSession(language: .metal, editorFocus: editorFocus)
         shader.evaluationMode = .onSave
         // Default shader: passes the input through. Compiled the first time the shader
         // editor is shown (PostProcessAppBindings) or when evaluated.
@@ -69,8 +71,8 @@ final class LiveCodeWorkspace: ObservableObject {
     /// The burned-in overlay of the render window with this role (nil: no code overlay).
     func windowOverlay(for role: CodeOverlayRole) -> LiveCodeWindowOverlay? {
         switch role {
-        case .editor: return mainWindowOverlay
-        case .mirror: return secondaryWindowOverlay
+        case .main: return mainWindowOverlay
+        case .secondary: return secondaryWindowOverlay
         case .none: return nil
         }
     }

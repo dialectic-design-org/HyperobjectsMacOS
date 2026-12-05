@@ -35,6 +35,10 @@ private struct LiveCodeSettingsContent: View {
                 ForEach(CodeOverlayOutput.allCases) { Text($0.rawValue).tag($0) }
             }
 
+            // Both windows show the same code and caret; a read-only window only follows.
+            Toggle("Edit in main window", isOn: $renderConfigurations.codeEditableInMainWindow)
+            Toggle("Edit in secondary window", isOn: $renderConfigurations.codeEditableInSecondaryWindow)
+
             Picker("Evaluate (JS)", selection: $session.evaluationMode) {
                 ForEach(LiveCodeEvaluationMode.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -69,7 +73,7 @@ private struct LiveCodeSettingsContent: View {
                 Text("Backdrop")
                 Slider(value: $session.style.lineBackdropOpacity, in: 0...1)
             }
-            Toggle("Show status bar in mirror", isOn: $session.style.showStatusInMirror)
+            Toggle("Show status bar in read-only windows", isOn: $session.style.showStatusInReadOnlyWindows)
 
             Divider()
             Text("Optional features").fontWeight(.bold)

@@ -2,9 +2,10 @@
 //  LiveCodeSession.swift
 //  HyperobjectsMacOS
 //
-//  Owns the live-code editor buffer that is shown on top of the render view: two-way sync
-//  with the script file, evaluation through the regular JSEngineManager path, error state,
-//  overlay style and the optional info panels (console / input readout).
+//  Owns the live-code editor buffer that is shown on top of the render views: the text both
+//  windows edit (one text storage, one undo history, one caret), two-way sync with the
+//  script file, evaluation through the regular JSEngineManager path, error state, overlay
+//  style and the optional info panels (console / input readout).
 //
 
 import SwiftUI
@@ -55,7 +56,8 @@ struct LiveCodeOverlayStyle: Equatable {
     var textOpacity: Double = 1.0
     var placement: LiveCodeOverlayPlacement = .left
     var sizeFraction: CGFloat = 0.55
-    var showStatusInMirror: Bool = false
+    /// Editable windows always show the status strip; read-only windows only with this on.
+    var showStatusInReadOnlyWindows: Bool = false
 
     /// Font for the secondary panels (console, readout, line numbers).
     var infoFontSize: CGFloat { max(9, fontSize * 0.6) }
@@ -90,16 +92,44 @@ enum LiveCodeLanguage {
 final class LiveCodeSession: ObservableObject {
     let language: LiveCodeLanguage
 
-    init(language: LiveCodeLanguage = .javascript) {
+    /// `editorFocus` is shared by the sessions of one workspace, so commands reach the window
+    /// the performer used last whichever buffer is shown.
+    init(language: LiveCodeLanguage = .javascript, editorFocus: LiveCodeEditorFocus = LiveCodeEditorFocus()) {
         self.language = language
+        self.editorFocus = editorFocus
+        self.highlighter = LiveCodeSyntaxHighlighter(language: language)
+        textStorage.delegate = highlighter
+        applyStyleToBuffer()
     }
 
     // MARK: Buffer
     @Published var text: String = "" {
-        didSet { if text != oldValue { textDidChange() } }
+        didSet {
+            guard text != oldValue else { return }
+            replaceBufferIfNeeded()
+            textDidChange()
+        }
     }
-    /// Caret/selection of the editor; mirrored by the read-only audience view.
+    /// The shared caret/selection: set by the active editor, followed by every other editor
+    /// of this session (in either window).
     @Published var selectedRange = NSRange(location: 0, length: 0)
+
+    /// The text every editor of this session edits. Each window's NSTextView attaches its own
+    /// layout manager to it (TextKit 1), so a keystroke in either window lands in this one
+    /// buffer and each window lays it out at its own size. `text` mirrors it as a String.
+    let textStorage = NSTextStorage()
+    /// One undo history for the buffer, whichever window an edit was made in.
+    let undoManager = UndoManager()
+    /// Highlights the shared buffer (its delegate), once per edit.
+    let highlighter: LiveCodeSyntaxHighlighter
+    /// Which editor is active; routes focus and parameter insertion to one window.
+    let editorFocus: LiveCodeEditorFocus
+
+    /// Scroll position published by the editor the performer scrolls, applied by the others.
+    let scrollAnchors = PassthroughSubject<LiveCodeScrollAnchor, Never>()
+    /// The editor whose scrolling the others follow: the active editor, or an editor the
+    /// performer scrolled with the trackpad or mouse.
+    weak var scrollLeader: AnyObject?
 
     // MARK: File sync
     @Published private(set) var fileURL: URL?
@@ -123,7 +153,14 @@ final class LiveCodeSession: ObservableObject {
     private var engineError: LiveCodeError?
 
     // MARK: Style
-    @Published var style = LiveCodeOverlayStyle()
+    @Published var style = LiveCodeOverlayStyle() {
+        didSet {
+            if style.fontSize != oldValue.fontSize || style.textOpacity != oldValue.textOpacity
+                || style.lineBackdropOpacity != oldValue.lineBackdropOpacity {
+                applyStyleToBuffer()
+            }
+        }
+    }
 
     /// Optional info panels (console / input readout). A separate ObservableObject so its
     /// 10 Hz updates never re-render the editor, which observes the session.
@@ -220,6 +257,31 @@ final class LiveCodeSession: ObservableObject {
         }
     }
 
+    /// A change that did not come from an editor (file reload, accepted external change,
+    /// scratch buffer, shader example) replaces the shared buffer. It is not undoable, so the
+    /// undo history is cleared: its entries point at text that is gone. Edits made in an
+    /// editor are already in the buffer and pass straight through.
+    private func replaceBufferIfNeeded() {
+        guard textStorage.string != text else { return }
+        let caret = selectedRange.location
+        textStorage.replaceCharacters(in: NSRange(location: 0, length: textStorage.length), with: text)
+        undoManager.removeAllActions()
+        // Keep the caret where it was (clamped), like an editor reloading a file.
+        selectedRange = NSRange(location: min(caret, textStorage.length), length: 0)
+    }
+
+    private func applyStyleToBuffer() {
+        highlighter.font = .monospacedSystemFont(ofSize: style.fontSize, weight: .medium)
+        highlighter.backdrop = NSColor.black.withAlphaComponent(style.lineBackdropOpacity)
+        highlighter.textOpacity = style.textOpacity
+        highlighter.highlight(textStorage)
+    }
+
+    /// Called by the scroll leader's editor when it scrolls.
+    func publishScrollAnchor(_ anchor: LiveCodeScrollAnchor) {
+        scrollAnchors.send(anchor)
+    }
+
     private func textDidChange() {
         guard evaluationMode == .live else { return }
         liveDebounce?.cancel()
@@ -301,6 +363,9 @@ final class LiveCodeParameterSearchModel: ObservableObject {
     static let pageSize = 10
 
     @Published private(set) var isPresented = false
+    /// The window the panel shows in: the one the performer used last. The other window never
+    /// shows it (it is often the audience screen).
+    @Published private(set) var presentingWindow: CodeOverlayRole = .main
     @Published var query = "" {
         didSet { if query != oldValue { refresh() } }
     }
@@ -332,9 +397,10 @@ final class LiveCodeParameterSearchModel: ObservableObject {
         return catalog.contains { $0.owner != first.owner }
     }
 
-    func present(seed: String = "") {
+    func present(seed: String = "", in window: CodeOverlayRole = .main) {
         catalog = catalogProvider?() ?? []
         catalogCount = catalog.count
+        if presentingWindow != window { presentingWindow = window }
         isPresented = true
         if query == seed {
             refresh()
@@ -367,6 +433,18 @@ final class LiveCodeParameterSearchModel: ObservableObject {
         selectedIndex = 0
         windowStart = 0
     }
+}
+
+/// The top of an editor's visible text: the first character of the line fragment at the top
+/// edge, and how far (points) the edge is below that fragment's top (negative inside the top
+/// inset). Windows wrap the code at different widths, so the other editors scroll the line
+/// fragment holding that character to the same place. Both use the same font, so line
+/// fragments have the same height.
+struct LiveCodeScrollAnchor: Equatable {
+    var characterIndex: Int
+    var offset: CGFloat
+    /// The editor that scrolled (it ignores its own anchor).
+    var source: ObjectIdentifier
 }
 
 struct LiveCodeOverlayGeometry: Equatable {

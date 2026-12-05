@@ -23,7 +23,7 @@ struct LiveCodeParameterSearchPanelTests {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: LiveCodeOverlay(
-            session: session, role: .editor, output: .screen, features: LiveCodeOverlayFeatures()))
+            session: session, role: .main, isEditable: true, output: .screen, features: LiveCodeOverlayFeatures()))
         window.contentView?.layoutSubtreeIfNeeded()
         return window
     }

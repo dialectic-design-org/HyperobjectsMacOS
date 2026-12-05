@@ -87,8 +87,9 @@ enum LiveCodeActions {
         }
     }
 
-    /// Cmd+Shift+P. Opens the parameter search over the editor, seeded with the selected text
-    /// or with what was typed of a string literal at the caret. Closes it when it is open.
+    /// Cmd+Shift+P. Opens the parameter search over the active editor (in its window), seeded
+    /// with the selected text or with what was typed of a string literal at the caret. Closes
+    /// it when it is open.
     static func toggleParameterSearch(session: LiveCodeSession, renderConfigs: RenderConfigurations) {
         let search = session.parameterSearch
         if search.isPresented {
@@ -97,7 +98,8 @@ enum LiveCodeActions {
             return
         }
         renderConfigs.showCodeOverlay = true
-        search.present(seed: LiveCodeParameterSnippet.seed(text: session.text, selection: session.selectedRange))
+        search.present(seed: LiveCodeParameterSnippet.seed(text: session.text, selection: session.selectedRange),
+                       in: session.editorFocus.targetWindow(for: session))
     }
 
     /// ⌥⌘L. Switches the overlay between the JS script and the shader, shows the overlay and

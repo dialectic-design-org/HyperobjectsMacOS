@@ -2,16 +2,23 @@
 //  LiveCodeEditorView.swift
 //  HyperobjectsMacOS
 //
+//  One render window's view of a live-code buffer. Both windows attach their text view to the
+//  session's shared NSTextStorage, so typing, undo and the caret are the same in either window
+//  while each lays the code out at its own size. Whichever editor took the keyboard focus last
+//  is active: its selection is the shared caret and its scrolling is followed by the other.
+//
 
 import SwiftUI
 import AppKit
 import Combine
 
 extension Notification.Name {
+    /// Focuses the active editor (or the editor in the window used last).
     static let liveCodeFocusEditor = Notification.Name("liveCodeFocusEditor")
     /// Posted by the parameter search. `object` is the session's
-    /// `LiveCodeParameterSearchModel`, so only that session's editor reacts; the
-    /// `LiveCodeParameterInsertion` is in `userInfo` under `LiveCodeParameterInsertion.userInfoKey`.
+    /// `LiveCodeParameterSearchModel`, so only that session's editors react, and of those only
+    /// the active one inserts; the `LiveCodeParameterInsertion` is in `userInfo` under
+    /// `LiveCodeParameterInsertion.userInfoKey`.
     static let liveCodeInsertParameter = Notification.Name("liveCodeInsertParameter")
 }
 
@@ -27,11 +34,23 @@ struct LiveCodeParameterInsertion {
 /// NSTextView subclass: tab inserts spaces. Cmd+Return / Cmd+S are menu key equivalents
 /// (LiveCodeCommands), so they work regardless of which view has focus.
 final class LiveCodeTextView: NSTextView {
+    /// Set by the coordinator: this editor took the keyboard focus.
+    var onBecomeFirstResponder: (() -> Void)?
+    /// The text storage this view moves to when it leaves the session's shared buffer, kept
+    /// here so its layout manager and container stay valid until the view is gone.
+    var privateStorage: NSTextStorage?
+
     override func insertTab(_ sender: Any?) {
         insertText("    ", replacementRange: selectedRange())
     }
 
     override var acceptsFirstResponder: Bool { isEditable }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onBecomeFirstResponder?() }
+        return accepted
+    }
 
     /// Cmd+/ (sent through the responder chain by LiveCodeCommands, so it only acts on the
     /// focused editor). Goes through shouldChangeText/didChangeText so it is undoable and
@@ -74,8 +93,25 @@ final class LiveCodeTextView: NSTextView {
     }
 }
 
+/// Reports the scrolls the performer makes (wheel, trackpad), as opposed to the editor
+/// scrolling itself (caret follow, scroll sync).
+final class LiveCodeScrollView: NSScrollView {
+    var onUserScroll: (() -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        onUserScroll?()
+        super.scrollWheel(with: event)
+    }
+}
+
 struct LiveCodeEditorView: NSViewRepresentable {
     @ObservedObject var session: LiveCodeSession
+    /// Observed so the editors switch between their real caret and the shared-caret marker
+    /// when another editor becomes active.
+    @ObservedObject var editorFocus: LiveCodeEditorFocus
+    /// The render window this editor is in.
+    let window: CodeOverlayRole
+    /// Read-only: shows the shared caret and follows the scrolling, takes no input.
     let isEditable: Bool
     /// Burned-in mode: the Metal rasterizer draws the code; this view stays as an invisible
     /// input surface (typing, selection, undo, IME keep working).
@@ -84,19 +120,32 @@ struct LiveCodeEditorView: NSViewRepresentable {
     /// Burned-in mode: where this window's snapshot goes (laid out at this window's size).
     var windowOverlay: LiveCodeWindowOverlay? = nil
 
+    init(session: LiveCodeSession, window: CodeOverlayRole, isEditable: Bool,
+         isInvisibleInputSurface: Bool = false, features: LiveCodeOverlayFeatures = LiveCodeOverlayFeatures(),
+         windowOverlay: LiveCodeWindowOverlay? = nil) {
+        _session = ObservedObject(wrappedValue: session)
+        _editorFocus = ObservedObject(wrappedValue: session.editorFocus)
+        self.window = window
+        self.isEditable = isEditable
+        self.isInvisibleInputSurface = isInvisibleInputSurface
+        self.features = features
+        self.windowOverlay = windowOverlay
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(session: session) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let coordinator = context.coordinator
+        coordinator.parent = self
 
-        let scrollView = NSScrollView()
+        let scrollView = LiveCodeScrollView()
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
         scrollView.borderType = .noBorder
 
-        // TextKit 1 on purpose: the line-number ruler and the Metal rasterizer reproduce this
-        // layout with NSLayoutManager.
+        // TextKit 1 on purpose: the shared buffer (one text storage, a layout manager per
+        // window), the line-number ruler and the Metal rasterizer all rely on NSLayoutManager.
         let textView = LiveCodeTextView(usingTextLayoutManager: false)
         textView.isRichText = false
         textView.importsGraphics = false
@@ -122,9 +171,13 @@ struct LiveCodeEditorView: NSViewRepresentable {
         textView.textContainer?.widthTracksTextView = true
         textView.selectedTextAttributes = [.backgroundColor: NSColor.systemBlue.withAlphaComponent(0.5)]
 
-        textView.textStorage?.delegate = coordinator.highlighter
         textView.delegate = coordinator
         scrollView.documentView = textView
+        // Edit the session's buffer: this view's layout manager moves from the storage the
+        // text view made for itself onto the shared one (which the session highlights). After
+        // the view is in the (flipped) clip view: a text view that grows to fit text without a
+        // flipped superview keeps its bottom edge and ends up with a negative origin.
+        textView.layoutManager?.replaceTextStorage(session.textStorage)
 
         let ruler = LiveCodeLineNumberRuler(textView: textView, scrollView: scrollView)
         scrollView.verticalRulerView = ruler
@@ -134,7 +187,8 @@ struct LiveCodeEditorView: NSViewRepresentable {
         coordinator.textView = textView
         coordinator.scrollView = scrollView
         coordinator.ruler = ruler
-        coordinator.attachObservers()
+        coordinator.attach()
+        textView.setSelectedRange(coordinator.clampedSharedSelection())
         windowOverlay?.geometryDidChange = { [weak coordinator] in coordinator?.publishSnapshotIfNeeded() }
         // The first publish (end of updateNSView) comes before the view is in its window and
         // has nothing to measure; publish again once it is, so a window that has just opened
@@ -142,7 +196,6 @@ struct LiveCodeEditorView: NSViewRepresentable {
         DispatchQueue.main.async { [weak coordinator] in coordinator?.publishSnapshotIfNeeded() }
 
         coordinator.applyStyle(session.style)
-        coordinator.syncText(session.text)
         return scrollView
     }
 
@@ -153,15 +206,18 @@ struct LiveCodeEditorView: NSViewRepresentable {
         defer { c.isUpdatingFromSwiftUI = false }
 
         c.applyStyle(session.style)
-        c.syncText(session.text)
+        c.applyEditability(isEditable)
 
         if scrollView.rulersVisible != features.lineNumbers {
             scrollView.rulersVisible = features.lineNumbers
         }
         c.ruler?.errorLine = session.errorLine
 
-        if !isEditable {
-            c.showMirrorCaret(at: session.selectedRange)
+        if c.isActive {
+            c.removeCaretMarker()
+            c.adoptSharedSelectionIfNeeded()
+        } else {
+            c.followSharedSelection()
         }
         c.showErrorLine(session.errorLine)
         c.runFlashIfNeeded(session.flash)
@@ -173,53 +229,86 @@ struct LiveCodeEditorView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
-        coordinator.detachObservers()
+        coordinator.detach()
     }
 
     // MARK: - Coordinator
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         let session: LiveCodeSession
-        let highlighter: LiveCodeSyntaxHighlighter
         var parent: LiveCodeEditorView?
-        weak var textView: NSTextView?
+        weak var textView: LiveCodeTextView?
         weak var scrollView: NSScrollView?
         weak var ruler: LiveCodeLineNumberRuler?
 
         var isUpdatingFromSwiftUI = false
-        private var isApplyingExternalText = false
         private var appliedStyle: LiveCodeOverlayStyle?
         private var appliedErrorLine: Int?
         private var errorNeedsRefresh = true
-        private var appliedMirrorCaret: NSRange?
+        /// Where the shared-caret marker is drawn (inactive editors only); nil: not drawn.
+        private var caretMarker: NSRange?
+        private var caretMarkerNeedsRefresh = false
+        /// Set while scrolling to another editor's anchor, so that scroll is not published back.
+        private var isApplyingScrollAnchor = false
         private var lastFlashID: UUID?
         private var flashTimer: Timer?
         private var flashTint: NSColor?
         private var observers: [NSObjectProtocol] = []
-        private var infoSubscription: AnyCancellable?
+        private var subscriptions: Set<AnyCancellable> = []
 
         init(session: LiveCodeSession) {
             self.session = session
-            self.highlighter = LiveCodeSyntaxHighlighter(language: session.language)
         }
 
-        // MARK: Observers
+        /// This editor's selection is the shared caret.
+        var isActive: Bool { textView.map { session.editorFocus.isActive($0) } ?? false }
 
-        func attachObservers() {
-            guard let scrollView else { return }
+        func clampedSharedSelection() -> NSRange {
+            let length = session.textStorage.length
+            let range = session.selectedRange
+            let location = min(max(range.location == NSNotFound ? 0 : range.location, 0), length)
+            return NSRange(location: location, length: min(range.length, length - location))
+        }
+
+        // MARK: Attach / detach
+
+        func attach() {
+            guard let textView, let scrollView, let parent else { return }
+            session.editorFocus.register(textView, window: parent.window, session: session)
+            textView.onBecomeFirstResponder = { [weak self] in self?.activate() }
+            (scrollView as? LiveCodeScrollView)?.onUserScroll = { [weak self] in
+                guard let self else { return }
+                self.session.scrollLeader = self
+            }
+
             let center = NotificationCenter.default
 
             observers.append(center.addObserver(forName: .liveCodeFocusEditor, object: nil, queue: .main) { [weak self] _ in
-                guard let tv = self?.textView, tv.isEditable else { return }
+                guard let self, let tv = self.textView, self.session.editorFocus.target(for: self.session) === tv else { return }
                 tv.window?.makeKeyAndOrderFront(nil)
                 tv.window?.makeFirstResponder(tv)
             })
 
             observers.append(center.addObserver(forName: .liveCodeInsertParameter, object: session.parameterSearch, queue: .main) { [weak self] note in
-                guard let tv = self?.textView as? LiveCodeTextView, tv.isEditable,
+                guard let self, let tv = self.textView, self.session.editorFocus.target(for: self.session) === tv,
                       let insertion = note.userInfo?[LiveCodeParameterInsertion.userInfoKey] as? LiveCodeParameterInsertion else { return }
                 tv.window?.makeFirstResponder(tv)
                 tv.insertParameter(insertion)
+            })
+
+            // Switching windows (title bar, Cmd+`) keeps each window's first responder: the
+            // editor becomes active again when its window becomes key.
+            observers.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self, let tv = self.textView, let window = tv.window,
+                      note.object as? NSWindow === window, window.firstResponder === tv else { return }
+                self.activate()
+            })
+
+            // An edit from either window: refresh the markers drawn over the text.
+            observers.append(center.addObserver(forName: NSTextStorage.didProcessEditingNotification,
+                                                object: session.textStorage, queue: .main) { [weak self] _ in
+                self?.errorNeedsRefresh = true
+                self?.caretMarkerNeedsRefresh = true
             })
 
             // Scrolling and resizing move the text inside the overlay: republish for Metal.
@@ -227,6 +316,7 @@ struct LiveCodeEditorView: NSViewRepresentable {
             observers.append(center.addObserver(forName: NSView.boundsDidChangeNotification,
                                                 object: scrollView.contentView, queue: .main) { [weak self] _ in
                 self?.publishSnapshotIfNeeded()
+                self?.publishScrollAnchorIfLeading()
             })
             scrollView.postsFrameChangedNotifications = true
             observers.append(center.addObserver(forName: NSView.frameDidChangeNotification,
@@ -235,30 +325,79 @@ struct LiveCodeEditorView: NSViewRepresentable {
             })
 
             // Console / readout changes only matter to the burned-in snapshot.
-            infoSubscription = session.info.objectWillChange.sink { [weak self] _ in
+            session.info.objectWillChange.sink { [weak self] _ in
                 // objectWillChange fires before the value changes; read it on the next turn.
                 DispatchQueue.main.async { self?.publishSnapshotIfNeeded() }
             }
+            .store(in: &subscriptions)
+
+            session.scrollAnchors.sink { [weak self] anchor in self?.applyScrollAnchor(anchor) }
+                .store(in: &subscriptions)
         }
 
-        func detachObservers() {
+        func detach() {
             observers.forEach { NotificationCenter.default.removeObserver($0) }
             observers.removeAll()
-            infoSubscription = nil
+            subscriptions.removeAll()
             flashTimer?.invalidate()
+            guard let tv = textView else { return }
+            session.editorFocus.unregister(tv)
+            if session.scrollLeader === self { session.scrollLeader = nil }
+            tv.onBecomeFirstResponder = nil
+            // Leave the shared buffer (so its edits no longer lay out this view) for a private
+            // storage the view keeps, so its text system stays valid while AppKit tears it down.
+            // Not replaceTextStorage: that would move the other window's layout manager too.
+            if let layoutManager = tv.layoutManager, layoutManager.textStorage === session.textStorage {
+                let own = NSTextStorage()
+                tv.privateStorage = own
+                session.textStorage.removeLayoutManager(layoutManager)
+                own.addLayoutManager(layoutManager)
+            }
         }
 
-        // MARK: Text sync
+        // MARK: Focus
+
+        /// This editor took the keyboard focus: it starts at the shared caret and becomes the
+        /// editor whose selection and scrolling the other window follows.
+        func activate() {
+            guard let tv = textView, tv.isEditable else { return }
+            let range = clampedSharedSelection()
+            if tv.selectedRange() != range { tv.setSelectedRange(range) }   // not active yet: not published
+            removeCaretMarker()
+            session.editorFocus.activate(tv)
+            session.scrollLeader = self
+        }
+
+        func applyEditability(_ editable: Bool) {
+            guard let tv = textView, tv.isEditable != editable else { return }
+            tv.isEditable = editable
+            tv.isSelectable = editable
+            guard !editable else { return }
+            session.editorFocus.deactivate(tv)
+            if session.scrollLeader === self { session.scrollLeader = nil }
+            if tv.window?.firstResponder === tv { tv.window?.makeFirstResponder(nil) }
+        }
+
+        // MARK: Text and selection
+
+        /// One undo history for the buffer, whichever window an edit is made in.
+        func undoManager(for view: NSTextView) -> UndoManager? { session.undoManager }
 
         func textDidChange(_ notification: Notification) {
-            guard !isApplyingExternalText, let tv = textView else { return }
-            errorNeedsRefresh = true
+            guard let tv = textView else { return }
             if session.text != tv.string { session.text = tv.string }
             publishSnapshotIfNeeded()
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard !isApplyingExternalText, let tv = textView, tv.isEditable else { return }
+            guard let tv = textView, tv.isEditable else { return }
+            // The active editor owns the shared caret. TextKit also moves the other editors'
+            // selections when text is edited elsewhere; those are not the performer's. Undo and
+            // redo are carried out by the editor that made the edit, which may be the other
+            // window's: its selection then places the caret.
+            let undoing = session.undoManager.isUndoing || session.undoManager.isRedoing
+            guard isActive || undoing else { return }
+            if isActive { session.scrollLeader = self }
             let range = tv.selectedRange()
             if isUpdatingFromSwiftUI {
                 // Don't publish from inside a SwiftUI view update.
@@ -271,37 +410,40 @@ struct LiveCodeEditorView: NSViewRepresentable {
             publishSnapshotIfNeeded()
         }
 
-        /// External text change (file reload, accepted conflict, scratch): replace, keep caret.
-        func syncText(_ text: String) {
-            guard let tv = textView, tv.string != text else { return }
-            let selection = tv.selectedRange()
-            isApplyingExternalText = true
-            tv.string = text
-            if let storage = tv.textStorage { highlighter.highlight(storage) }
-            let location = min(selection.location, (text as NSString).length)
-            tv.setSelectedRange(NSRange(location: location, length: 0))
-            isApplyingExternalText = false
-            errorNeedsRefresh = true
-            appliedMirrorCaret = nil
+        /// The active editor takes the shared caret when something else moved it (a reload, an
+        /// undo carried out by the other window's editor).
+        func adoptSharedSelectionIfNeeded() {
+            guard let tv = textView else { return }
+            let range = clampedSharedSelection()
+            guard tv.selectedRange() != range else { return }
+            tv.setSelectedRange(range)
+            tv.scrollRangeToVisible(range)
+        }
+
+        /// An editor that is not active shows the shared caret and keeps it in view. An editable
+        /// one also moves its own selection there, so typing in it after switching windows
+        /// continues where the performer was.
+        func followSharedSelection() {
+            guard let tv = textView else { return }
+            let range = clampedSharedSelection()
+            if tv.isEditable, tv.selectedRange() != range { tv.setSelectedRange(range) }
+            showCaretMarker(at: range)
         }
 
         // MARK: Style
 
+        /// The session styles the shared buffer; this view only needs the attributes for new
+        /// text and its ruler.
         func applyStyle(_ style: LiveCodeOverlayStyle) {
-            guard style != appliedStyle, let tv = textView, let storage = tv.textStorage else { return }
+            guard style != appliedStyle, let tv = textView else { return }
             appliedStyle = style
-            highlighter.font = .monospacedSystemFont(ofSize: style.fontSize, weight: .medium)
-            highlighter.backdrop = NSColor.black.withAlphaComponent(style.lineBackdropOpacity)
-            highlighter.textOpacity = style.textOpacity
-            tv.typingAttributes = highlighter.baseAttributes
-            tv.font = highlighter.font
-            highlighter.highlight(storage)
+            tv.typingAttributes = session.highlighter.baseAttributes
             ruler?.font = LiveCodePanelMetrics.font(size: style.fontSize * 0.75)
             ruler?.backdrop = NSColor.black.withAlphaComponent(style.lineBackdropOpacity)
             ruler?.textOpacity = style.textOpacity
         }
 
-        // MARK: Markers (temporary attributes: no undo entries, no re-highlight)
+        // MARK: Markers (temporary attributes: per window, no undo entries, no re-highlight)
 
         func showErrorLine(_ line: Int?) {
             guard errorNeedsRefresh || line != appliedErrorLine,
@@ -318,9 +460,12 @@ struct LiveCodeEditorView: NSViewRepresentable {
             ], forCharacterRange: range)
         }
 
-        func showMirrorCaret(at range: NSRange) {
-            guard range != appliedMirrorCaret, let tv = textView, let lm = tv.layoutManager else { return }
-            appliedMirrorCaret = range
+        /// The shared caret in an editor that is not active (which draws no caret of its own).
+        func showCaretMarker(at range: NSRange) {
+            guard caretMarkerNeedsRefresh || range != caretMarker,
+                  let tv = textView, let lm = tv.layoutManager else { return }
+            caretMarker = range
+            caretMarkerNeedsRefresh = false
             let length = (tv.string as NSString).length
             lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: length))
             guard length > 0 else { return }
@@ -329,6 +474,14 @@ struct LiveCodeEditorView: NSViewRepresentable {
                 : NSRange(location: min(range.location, length - 1), length: 1)
             lm.addTemporaryAttribute(.backgroundColor, value: NSColor.white.withAlphaComponent(0.55), forCharacterRange: caret)
             tv.scrollRangeToVisible(caret)
+        }
+
+        /// The active editor draws its own caret.
+        func removeCaretMarker() {
+            guard caretMarker != nil, let tv = textView, let lm = tv.layoutManager else { return }
+            caretMarker = nil
+            lm.removeTemporaryAttribute(.backgroundColor,
+                                        forCharacterRange: NSRange(location: 0, length: (tv.string as NSString).length))
         }
 
         func runFlashIfNeeded(_ flash: LiveCodeEvalFlash?) {
@@ -349,7 +502,7 @@ struct LiveCodeEditorView: NSViewRepresentable {
                     // Tint the glyphs; the per-line backdrop keeps them readable.
                     let tint = base.blended(withFraction: 1 - strength, of: .white) ?? base
                     lm.addTemporaryAttribute(.foregroundColor,
-                                             value: self.highlighter.textColor(tint),
+                                             value: self.session.highlighter.textColor(tint),
                                              forCharacterRange: full)
                     self.flashTint = base.withAlphaComponent(strength * 0.6)
                 }
@@ -369,10 +522,55 @@ struct LiveCodeEditorView: NSViewRepresentable {
             return found
         }
 
+        // MARK: Scroll sync
+
+        /// The top of this editor's visible text, when it is the editor the others follow.
+        private func publishScrollAnchorIfLeading() {
+            guard session.scrollLeader === self, !isApplyingScrollAnchor, let anchor = currentScrollAnchor() else { return }
+            session.publishScrollAnchor(anchor)
+        }
+
+        private func currentScrollAnchor() -> LiveCodeScrollAnchor? {
+            guard let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer,
+                  let sv = scrollView, session.textStorage.length > 0 else { return nil }
+            // Visible top in text container coordinates (negative inside the top inset). The
+            // clip view is flipped, like the text view.
+            let top = sv.contentView.bounds.minY - tv.frame.minY - tv.textContainerOrigin.y
+            guard lm.textStorage === session.textStorage else { return nil }
+            let glyph = lm.glyphIndex(for: NSPoint(x: 0, y: max(top, 0)), in: tc)
+            let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            return LiveCodeScrollAnchor(characterIndex: lm.characterIndexForGlyph(at: glyph),
+                                        offset: top - fragment.minY,
+                                        source: ObjectIdentifier(self))
+        }
+
+        /// Scrolls so the line fragment holding the anchor's character is where it is in the
+        /// editor that scrolled. The windows wrap at different widths, so the same character
+        /// can sit in a differently numbered fragment; it still lines up the same code.
+        private func applyScrollAnchor(_ anchor: LiveCodeScrollAnchor) {
+            guard anchor.source != ObjectIdentifier(self), session.scrollLeader !== self,
+                  let tv = textView, let lm = tv.layoutManager, lm.textStorage === session.textStorage,
+                  let sv = scrollView else { return }
+            let length = session.textStorage.length
+            guard length > 0 else { return }
+            let glyph = lm.glyphIndexForCharacter(at: min(anchor.characterIndex, length - 1))
+            let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let clip = sv.contentView
+            let wanted = NSRect(x: clip.bounds.minX,
+                                y: tv.frame.minY + tv.textContainerOrigin.y + fragment.minY + anchor.offset,
+                                width: clip.bounds.width, height: clip.bounds.height)
+            let y = clip.constrainBoundsRect(wanted).minY   // within the document
+            guard abs(clip.bounds.minY - y) > 0.5 else { return }
+            isApplyingScrollAnchor = true
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+            sv.reflectScrolledClipView(clip)
+            isApplyingScrollAnchor = false
+        }
+
         // MARK: Burned-in snapshot
 
-        /// Both windows publish their own layout: the editor with its own caret, the mirror
-        /// with the performer's caret (and its own scroll position, which follows it).
+        /// Each window publishes its own layout, with the shared caret and its own scroll
+        /// position.
         func publishSnapshotIfNeeded() {
             guard let parent, parent.isInvisibleInputSurface, let windowOverlay = parent.windowOverlay,
                   let tv = textView, let storage = tv.textStorage, let sv = scrollView,
@@ -382,7 +580,7 @@ struct LiveCodeEditorView: NSViewRepresentable {
             let style = session.style
             let features = parent.features
             let snapshotFields = (
-                caret: parent.isEditable ? tv.selectedRange() : session.selectedRange,
+                caret: isActive ? tv.selectedRange() : session.selectedRange,
                 inset: tv.textContainerInset,
                 containerWidth: tv.textContainer?.size.width ?? textRect.width,
                 padding: tv.textContainer?.lineFragmentPadding ?? 5,

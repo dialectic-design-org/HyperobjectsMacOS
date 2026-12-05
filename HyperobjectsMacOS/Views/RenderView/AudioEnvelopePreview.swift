@@ -84,12 +84,12 @@ enum AudioEnvelopePreviewPlacement {
     /// Distance from the corner of the rendered image, in points.
     static let padding: CGFloat = 12
 
-    /// The secondary window (the mirror) follows its own toggle; every other render view
+    /// The secondary window follows its own toggle; every other render view
     /// counts as the main window.
     static func isShown(role: CodeOverlayRole, inMainWindow: Bool, inSecondaryWindow: Bool) -> Bool {
         switch role {
-        case .mirror: return inSecondaryWindow
-        case .editor, .none: return inMainWindow
+        case .secondary: return inSecondaryWindow
+        case .main, .none: return inMainWindow
         }
     }
 

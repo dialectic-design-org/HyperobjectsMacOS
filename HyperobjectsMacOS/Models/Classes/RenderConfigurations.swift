@@ -88,6 +88,18 @@ class RenderConfigurations: ObservableObject {
     @Published var codeInputReadoutKeys: String = "time, audioAmplitude"
     /// Which script the code overlay edits: the JS script or the post-process shader (⌥⌘L).
     @Published var activeCodeTarget: LiveCodeTarget = .javascript
+    /// Both render windows show the same code with one shared caret. Each can be editable or
+    /// read-only (shows the caret and follows the scrolling, takes no input).
+    @Published var codeEditableInMainWindow: Bool = true
+    @Published var codeEditableInSecondaryWindow: Bool = true
+
+    func isCodeEditable(in window: CodeOverlayRole) -> Bool {
+        switch window {
+        case .main: return codeEditableInMainWindow
+        case .secondary: return codeEditableInSecondaryWindow
+        case .none: return false
+        }
+    }
 
     // MARK: Post-process shader
     /// Off: the loaded shader is skipped (bypass) without unloading it.

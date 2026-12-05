@@ -98,14 +98,14 @@ struct AudioEnvelopePreviewTests {
     @Test func eachRenderWindowFollowsItsOwnPreviewToggle() {
         let shown = AudioEnvelopePreviewPlacement.isShown
         // Main window only.
-        #expect(shown(.editor, true, false))
-        #expect(!shown(.mirror, true, false))
+        #expect(shown(.main, true, false))
+        #expect(!shown(.secondary, true, false))
         // Secondary window only.
-        #expect(!shown(.editor, false, true))
-        #expect(shown(.mirror, false, true))
+        #expect(!shown(.main, false, true))
+        #expect(shown(.secondary, false, true))
         // Both, and neither.
-        #expect(shown(.editor, true, true) && shown(.mirror, true, true))
-        #expect(!shown(.editor, false, false) && !shown(.mirror, false, false))
+        #expect(shown(.main, true, true) && shown(.secondary, true, true))
+        #expect(!shown(.main, false, false) && !shown(.secondary, false, false))
         // A render view without a code overlay role counts as the main window.
         #expect(shown(.none, true, false))
         #expect(!shown(.none, false, true))

@@ -4,7 +4,7 @@
 //
 //  Search panel over the live-code editor (Cmd+Shift+P): type a few letters of a script
 //  parameter, pick one, and Return writes its name at the editor's caret. Shown to the
-//  performer only; it is not part of the burned-in overlay or the mirror window.
+//  performer only, in the window it was opened from; it is not part of the burned-in overlay.
 //
 
 import SwiftUI
@@ -13,12 +13,14 @@ import AppKit
 struct LiveCodeParameterSearchPanel: View {
     @ObservedObject var search: LiveCodeParameterSearchModel
     let style: LiveCodeOverlayStyle
+    /// The render window this panel is in; it shows only when opened from this window.
+    let window: CodeOverlayRole
 
     private var fontSize: CGFloat { max(style.infoFontSize, 12) }
     private var font: Font { Font(LiveCodePanelMetrics.font(size: fontSize)) }
 
     var body: some View {
-        if search.isPresented {
+        if search.isPresented && search.presentingWindow == window {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 Divider().overlay(Color.white.opacity(0.25))

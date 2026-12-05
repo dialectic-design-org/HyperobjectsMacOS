@@ -215,6 +215,30 @@ struct LiveCodeReadoutTests {
                 > LiveCodeLineNumberRuler.thickness(lineCount: 10, font: font))
     }
 
+    @Test func sharedBufferFollowsTheTextAndExternalChangesClearUndo() {
+        let session = LiveCodeSession()
+        session.text = "var a = 1;"
+        // The buffer the editors share holds the text, highlighted with the session's style.
+        #expect(session.textStorage.string == "var a = 1;")
+        let keyword = session.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        #expect(keyword == session.highlighter.textColor(session.highlighter.theme.keyword))
+        session.style.fontSize = 30
+        let font = session.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        #expect(font?.pointSize == 30)
+
+        // An undoable edit, then a change from outside the editors (file reload, scratch).
+        session.undoManager.groupsByEvent = false
+        session.undoManager.beginUndoGrouping()
+        session.undoManager.registerUndo(withTarget: session) { _ in }
+        session.undoManager.endUndoGrouping()
+        #expect(session.undoManager.canUndo)
+        session.selectedRange = NSRange(location: 8, length: 2)
+        session.startScratch("b")
+        #expect(session.textStorage.string == "b")
+        #expect(!session.undoManager.canUndo)
+        #expect(session.selectedRange == NSRange(location: 1, length: 0))
+    }
+
     @Test func jsSyntaxHighlighterColorsCommentsOverKeywords() {
         let highlighter = JSSyntaxHighlighter()
         let storage = NSTextStorage(string: "var x = 1; // var in comment")

@@ -8,8 +8,8 @@
 import SwiftUI
 
 struct RenderView: View {
-    /// Which live-code overlay this render view shows (editable in the main window, a
-    /// read-only mirror in the secondary window).
+    /// Which render window this is (its code overlay is editable or read-only per window,
+    /// RenderConfigurations.isCodeEditable(in:)).
     var codeOverlayRole: CodeOverlayRole = .none
     @EnvironmentObject var currentScene: GeometriesSceneBase
     @EnvironmentObject var renderConfigs: RenderConfigurations
@@ -39,16 +39,16 @@ struct RenderView: View {
 
     private var recordingSource: RecordingSource? {
         switch codeOverlayRole {
-        case .editor: return .main
-        case .mirror: return .secondary
+        case .main: return .main
+        case .secondary: return .secondary
         case .none: return nil
         }
     }
 
     private var statusKey: String {
         switch codeOverlayRole {
-        case .editor: return "Main"
-        case .mirror: return "Secondary"
+        case .main: return "Main"
+        case .secondary: return "Secondary"
         case .none: return "Render"
         }
     }
@@ -107,7 +107,9 @@ struct RenderView: View {
                 }
             }
 
-            if renderConfigs.showOverlay && !(renderConfigs.showCodeOverlay && codeOverlayRole == .editor) {
+            // Out of the way of the code in a window where it can be edited.
+            if renderConfigs.showOverlay
+                && !(renderConfigs.showCodeOverlay && renderConfigs.isCodeEditable(in: codeOverlayRole)) {
                 VStack(alignment: .leading) {
                     Text("RENDER VIEW").fontWeight(.bold)
                     HStack {
@@ -126,14 +128,15 @@ struct RenderView: View {
                 }.padding(8)
             }
 
-            // Both windows lay out the code at their own size. In burned-in mode the editor is
-            // an invisible layout (and, in the main window, input) surface and this window's
-            // renderer draws the code from it.
+            // Both windows edit the same buffer, each laid out at its own size. In burned-in
+            // mode the editor is an invisible layout (and, when editable, input) surface and
+            // this window's renderer draws the code from it.
             if let liveCodeWorkspace, renderConfigs.showCodeOverlay && codeOverlayRole != .none {
                 let target = renderConfigs.activeCodeTarget
                 LiveCodeOverlay(
                     session: liveCodeWorkspace.session(for: target),
                     role: codeOverlayRole,
+                    isEditable: renderConfigs.isCodeEditable(in: codeOverlayRole),
                     output: renderConfigs.codeOverlayOutput,
                     features: LiveCodeOverlayFeatures(
                         lineNumbers: renderConfigs.showCodeLineNumbers,
@@ -150,7 +153,7 @@ struct RenderView: View {
             }
 
             // Recording indicator: main window only, screen only (never in the recording).
-            if let recorder, codeOverlayRole == .editor {
+            if let recorder, codeOverlayRole == .main {
                 RecordingIndicator(recorder: recorder)
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)

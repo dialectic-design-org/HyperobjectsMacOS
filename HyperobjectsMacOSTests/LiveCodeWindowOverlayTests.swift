@@ -2,9 +2,9 @@
 //  LiveCodeWindowOverlayTests.swift
 //  HyperobjectsMacOSTests
 //
-//  Burned-in code per render window: the main window (editor) and the secondary window
-//  (mirror) each lay out the code at their own size and publish their own snapshot, so
-//  resizing one window never rescales the code in the other.
+//  Burned-in code per render window: the main window and the secondary window each lay out
+//  the code at their own size and publish their own snapshot, so resizing one window never
+//  rescales the code in the other.
 //
 
 import Testing
@@ -17,13 +17,13 @@ import SwiftUI
 @Suite(.serialized)
 struct LiveCodeWindowOverlayTests {
 
-    private func makeWindow(_ session: LiveCodeSession, role: CodeOverlayRole, size: CGSize,
+    private func makeWindow(_ session: LiveCodeSession, role: CodeOverlayRole, editable: Bool = true, size: CGSize,
                             overlay: LiveCodeWindowOverlay?) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -20_000, y: -20_000), size: size),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: LiveCodeOverlay(
-            session: session, role: role, output: .burnedIn, features: LiveCodeOverlayFeatures(),
+            session: session, role: role, isEditable: editable, output: .burnedIn, features: LiveCodeOverlayFeatures(),
             windowOverlay: overlay))
         window.contentView?.layoutSubtreeIfNeeded()
         return window
@@ -52,8 +52,8 @@ struct LiveCodeWindowOverlayTests {
 
     @Test func eachRenderWindowHasItsOwnBurnedInOverlay() {
         let workspace = LiveCodeWorkspace()
-        let main = workspace.windowOverlay(for: .editor)
-        let secondary = workspace.windowOverlay(for: .mirror)
+        let main = workspace.windowOverlay(for: .main)
+        let secondary = workspace.windowOverlay(for: .secondary)
         #expect(main === workspace.mainWindowOverlay)
         #expect(secondary === workspace.secondaryWindowOverlay)
         #expect(main !== secondary)
@@ -82,8 +82,8 @@ struct LiveCodeWindowOverlayTests {
 
         let mainSize = CGSize(width: 900, height: 600)
         let secondarySize = CGSize(width: 1400, height: 500)
-        let mainWindow = makeWindow(session, role: .editor, size: mainSize, overlay: workspace.mainWindowOverlay)
-        let secondaryWindow = makeWindow(session, role: .mirror, size: secondarySize, overlay: workspace.secondaryWindowOverlay)
+        let mainWindow = makeWindow(session, role: .main, size: mainSize, overlay: workspace.mainWindowOverlay)
+        let secondaryWindow = makeWindow(session, role: .secondary, size: secondarySize, overlay: workspace.secondaryWindowOverlay)
         defer { mainWindow.close(); secondaryWindow.close() }
         await settle()
 
@@ -113,17 +113,21 @@ struct LiveCodeWindowOverlayTests {
         #expect(secondaryAfter.containerWidth == secondaryBefore.2)
     }
 
-    @Test func theSecondaryWindowShowsThePerformersCaretAndFollowsIt() async throws {
+    @Test func aReadOnlySecondaryWindowShowsTheSharedCaretAndFollowsIt() async throws {
         let workspace = LiveCodeWorkspace()
         let session = workspace.javascript
         session.text = (1...200).map { "var line\($0) = \($0);" }.joined(separator: "\n")
 
-        let mainWindow = makeWindow(session, role: .editor, size: CGSize(width: 900, height: 600),
+        let mainWindow = makeWindow(session, role: .main, size: CGSize(width: 900, height: 600),
                                     overlay: workspace.mainWindowOverlay)
-        let secondaryWindow = makeWindow(session, role: .mirror, size: CGSize(width: 900, height: 300),
+        let secondaryWindow = makeWindow(session, role: .secondary, editable: false, size: CGSize(width: 900, height: 300),
                                          overlay: workspace.secondaryWindowOverlay)
         defer { mainWindow.close(); secondaryWindow.close() }
         await settle()
+
+        // The read-only window takes no keyboard focus.
+        let readOnly = try #require(find(LiveCodeTextView.self, in: secondaryWindow.contentView))
+        #expect(!readOnly.acceptsFirstResponder)
 
         // The performer moves the caret to the end of the script in the main window.
         let editor = try #require(find(LiveCodeTextView.self, in: mainWindow.contentView))
@@ -133,6 +137,10 @@ struct LiveCodeWindowOverlayTests {
         await settle()
 
         #expect(session.selectedRange == end)
+        // The editors attach to a buffer that already holds the text: they still grow from the
+        // top (a negative origin would offset every scroll position).
+        #expect(readOnly.frame.origin == .zero)
+        #expect(editor.frame.origin == .zero)
         let main = try #require(workspace.mainWindowOverlay.state.current())
         let secondary = try #require(workspace.secondaryWindowOverlay.state.current())
         #expect(main.caretRange == end)
@@ -144,7 +152,7 @@ struct LiveCodeWindowOverlayTests {
     @Test func overlaysWithoutAWindowOverlayPublishNothing() async {
         let workspace = LiveCodeWorkspace()
         workspace.javascript.text = "var a = 1;"
-        let window = makeWindow(workspace.javascript, role: .editor, size: CGSize(width: 600, height: 400), overlay: nil)
+        let window = makeWindow(workspace.javascript, role: .main, size: CGSize(width: 600, height: 400), overlay: nil)
         defer { window.close() }
         await settle()
         #expect(workspace.mainWindowOverlay.state.current() == nil)

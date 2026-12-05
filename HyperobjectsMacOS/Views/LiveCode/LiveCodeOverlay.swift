@@ -7,13 +7,15 @@
 
 import SwiftUI
 
+/// Which render window a RenderView (and its code overlay) is in. Both windows show the same
+/// buffer with one shared caret; each can be editable or read-only (RenderConfigurations).
 enum CodeOverlayRole {
     /// No code overlay (e.g. other uses of RenderView).
     case none
-    /// Editable: the performer types here (main window).
-    case editor
-    /// Read-only audience view that follows the performer's caret (secondary render window).
-    case mirror
+    /// The main render window.
+    case main
+    /// The secondary render window (often the audience screen).
+    case secondary
 }
 
 /// The optional-feature toggles from RenderConfigurations, passed down as plain values so the
@@ -27,6 +29,9 @@ struct LiveCodeOverlayFeatures: Equatable {
 struct LiveCodeOverlay: View {
     @ObservedObject var session: LiveCodeSession
     let role: CodeOverlayRole
+    /// Editable: the performer can type here. Read-only: shows the shared caret and follows
+    /// the scrolling of the editable window, takes no mouse or keyboard input.
+    let isEditable: Bool
     let output: CodeOverlayOutput
     let features: LiveCodeOverlayFeatures
     /// This window's burned-in overlay: the editor publishes its layout here and this window's
@@ -47,17 +52,18 @@ struct LiveCodeOverlay: View {
 
                 LiveCodeEditorView(
                     session: session,
-                    isEditable: role == .editor,
+                    window: role,
+                    isEditable: isEditable,
                     isInvisibleInputSurface: output == .burnedIn,
                     features: features,
                     windowOverlay: windowOverlay
                 )
                 .frame(maxHeight: .infinity)
-                // Performer only: an overlay, so the editor keeps its size and the burned-in
-                // snapshot (which the audience sees) is not affected.
+                // Performer only, in the window it was opened from: an overlay, so the editor
+                // keeps its size and the burned-in snapshot is not affected.
                 .overlay(alignment: .top) {
-                    if role == .editor {
-                        LiveCodeParameterSearchPanel(search: session.parameterSearch, style: session.style)
+                    if isEditable {
+                        LiveCodeParameterSearchPanel(search: session.parameterSearch, style: session.style, window: role)
                     }
                 }
 
@@ -76,9 +82,9 @@ struct LiveCodeOverlay: View {
                                               showsConsole: features.console)
                 }
 
-                // The mirror's strip is screen only: the rasterizer does not draw it, so in
-                // burned-in mode the secondary window shows exactly the published frame.
-                if role == .editor || (session.style.showStatusInMirror && output == .screen) {
+                // A read-only window's strip is screen only: the rasterizer does not draw it, so
+                // in burned-in mode a read-only window shows exactly the published frame.
+                if isEditable || (session.style.showStatusInReadOnlyWindows && output == .screen) {
                     LiveCodeStatusStrip(session: session)
                 }
             }
@@ -87,7 +93,7 @@ struct LiveCodeOverlay: View {
             .onAppear { publishGeometry(geo) }
             .onChange(of: geo.frame(in: .global)) { _, _ in publishGeometry(geo) }
         }
-        .allowsHitTesting(role == .editor)
+        .allowsHitTesting(isEditable)
     }
 
     /// Where this window's RenderView sits in its window, for the burned-in snapshot.
