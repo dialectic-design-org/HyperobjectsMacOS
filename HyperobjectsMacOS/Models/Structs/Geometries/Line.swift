@@ -27,6 +27,17 @@ enum LineColorMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// How one end of a line looks. The raw values are the names used by scene inputs and
+/// live-coding scripts.
+enum LineCap: String, CaseIterable, Identifiable {
+    /// A half disc around the end point (radius: the line's half width there).
+    case round = "round"
+    /// Cut square to the line exactly at the end point, on screen.
+    case flat = "flat"
+
+    var id: String { self.rawValue }
+}
+
 /// Settings of `LineColorMode.cameraDistance`. Distance is planar view depth: the distance from
 /// the camera along its viewing direction.
 struct LineDistanceColoring: Equatable {
@@ -121,6 +132,11 @@ struct Line: Geometry {
     /// Used when `colorMode` is `.cameraDistance`.
     var distanceColoring = LineDistanceColoring()
 
+    /// Each end separately, so a path made of several lines can be flat at its two outer ends
+    /// and stay round (seamless) where its lines meet.
+    var lineCapStart: LineCap = .round
+    var lineCapEnd: LineCap = .round
+
     init(startPoint: SIMD3<Float>,
          endPoint: SIMD3<Float>,
          degree: Int = 1,
@@ -139,7 +155,9 @@ struct Line: Geometry {
          lineWidthEnd: Float = 0.6,
          noiseFloor: Float = 1.0,
          colorMode: LineColorMode = .endpointGradient,
-         distanceColoring: LineDistanceColoring = LineDistanceColoring()) {
+         distanceColoring: LineDistanceColoring = LineDistanceColoring(),
+         lineCapStart: LineCap = .round,
+         lineCapEnd: LineCap = .round) {
         self.pathID = idIncrement
         self.startPoint = startPoint
         self.endPoint = endPoint
@@ -160,6 +178,8 @@ struct Line: Geometry {
         self.noiseFloor = noiseFloor
         self.colorMode = colorMode
         self.distanceColoring = distanceColoring
+        self.lineCapStart = lineCapStart
+        self.lineCapEnd = lineCapEnd
 
         idIncrement += 1
     }
@@ -212,6 +232,18 @@ struct Line: Geometry {
         self.colorMode = .cameraDistance
         self.distanceColoring = coloring
         return self
+    }
+
+    /// Sets both ends. Chainable, like the colour setters.
+    mutating func setLineCaps(_ cap: LineCap) -> Line {
+        self.lineCapStart = cap
+        self.lineCapEnd = cap
+        return self
+    }
+
+    /// The LINE_CAP_FLAT_* bits the line shader receives.
+    var shaderCapFlags: UInt32 {
+        (lineCapStart == .flat ? LINE_CAP_FLAT_START : 0) | (lineCapEnd == .flat ? LINE_CAP_FLAT_END : 0)
     }
 
     /// The two colour slots and colour parameters the line shader receives. In
@@ -361,7 +393,10 @@ struct Line: Geometry {
             degree: degree,
             controlPoints: []
         )
-        
+        // The outer ends keep their caps; the new joint stays round, so it shows no seam.
+        firstLine.lineCapStart = lineCapStart
+        secondLine.lineCapEnd = lineCapEnd
+
         // Calculate new control points for first line
         if degree >= 2 {
             let cp1 = controlPoints[0]

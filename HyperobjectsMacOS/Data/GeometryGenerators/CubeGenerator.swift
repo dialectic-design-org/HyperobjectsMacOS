@@ -37,6 +37,7 @@ class CubeGenerator: CachedGeometryGenerator {
         let isRGBColorMode = (colorMode == "RGB")
 
         let lineColorMode = LineColorMode(rawValue: stringFromInputs(inputs, name: "Line color mode")) ?? .endpointGradient
+        let lineCap = LineCap(rawValue: stringFromInputs(inputs, name: "Line cap")) ?? .round
         let nearColor = colorFromInputs(inputs, name: "Near color").toSIMD4()
         let farColor = colorFromInputs(inputs, name: "Far color").toSIMD4()
         let farDistanceInput = inputSource.getInputWithName(name: "Far distance")
@@ -701,6 +702,7 @@ class CubeGenerator: CachedGeometryGenerator {
                         if let cubeDistanceColoring {
                             cube[i] = cube[i].setCameraDistanceColors(cubeDistanceColoring)
                         }
+                        cube[i] = cube[i].setLineCaps(lineCap)
                     }
 
                     // Scene rotation first, then the position, so the construct turns in place

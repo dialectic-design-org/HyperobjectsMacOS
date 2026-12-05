@@ -286,6 +286,107 @@ inline float2 clipToScreen(float4 Pc, float2 view) {
     return (ndc * 0.5f + 0.5f) * view;
 }
 
+// ---------------------------------------------------------------------------------
+// Flat line ends (LINE_CAP_FLAT_*). A flat end cuts away the half disc beyond the end that a
+// round end would cover: every piece of the line is cut there, not only the last one, because
+// the round joints between a curve's pieces reach past the end when the pieces are shorter
+// than the half width. Such a joint a distance l before the end reaches at most
+// sqrt(halfWidth^2 - l^2) from the end point beyond it, so the cut needs to reach no further
+// than the widest half width plus anti-aliasing.
+// ---------------------------------------------------------------------------------
+struct FlatEnds {
+    float4 start;    // xy: end point (px), zw: unit direction away from the line
+    float4 end;
+    float2 radius;   // 0: nothing to cut at that end
+    bool   valid;    // false: a flat end with no direction (the line is a point on screen)
+};
+
+// Screen position of a clip-space point, not clamped to the view (unlike clipToScreen): a flat
+// end just outside the view keeps its place. Only for points in front of the camera.
+[[clang::always_inline]]
+inline float2 clipToScreenUnclamped(float4 Pc, float2 view) {
+    return (Pc.xy / Pc.w * 0.5f + 0.5f) * view;
+}
+
+// Unit screen direction in which a line or Bezier curve leaves clip-space point a (in front of
+// the camera) towards its next control point b: the tangent at a. Perspective keeps tangents
+// tangent; d(xy / w) along a -> b is proportional to b.xy * a.w - a.xy * b.w (also when b is
+// behind the camera). Zero when b projects onto a.
+[[clang::always_inline]]
+inline float2 screenTangent(float4 a, float4 b, float2 view) {
+    const float2 d = (b.xy * a.w - a.xy * b.w) * (0.5f * view);
+    const float len = length(d);
+    // Screen speed (px per unit of the parameter) is len / a.w^2.
+    return (len > 1e-3f * a.w * a.w) ? d / len : float2(0.0f);
+}
+
+// The end at clip-space point e, with the next control points into the line in order (the
+// first that does not project onto e gives the direction). Nothing to cut when the end is
+// behind the near plane or outside the view expanded by rad_ndc: its whole cut region is then
+// off screen too (rad_ndc covers at least the cut radius).
+[[clang::always_inline]]
+inline void makeFlatEnd(float4 e, float4 in0, float4 in1, float4 in2, float cutRadius,
+                        float2 view, float2 rad_ndc,
+                        thread float4& endOut, thread float& radiusOut, thread bool& valid) {
+    endOut = float4(0.0f);
+    radiusOut = 0.0f;
+    if (e.w <= W_NEAR_CLIP || any(abs(e.xy) > e.w * (1.0f + rad_ndc))) return;
+    float2 t = screenTangent(e, in0, view);
+    if (all(t == 0.0f)) t = screenTangent(e, in1, view);
+    if (all(t == 0.0f)) t = screenTangent(e, in2, view);
+    if (all(t == 0.0f)) { valid = false; return; }
+    endOut = float4(clipToScreenUnclamped(e, view), -t);
+    radiusOut = cutRadius;
+}
+
+// Both flat ends of a line from its clip-space control points (first, then the next ones into
+// the line from the start; last, then the next ones from the end).
+[[clang::always_inline]]
+inline FlatEnds makeFlatEnds(uint capFlags, float cutRadius, float2 view, float2 rad_ndc,
+                             float4 first, float4 s1, float4 s2, float4 s3,
+                             float4 last, float4 e1, float4 e2, float4 e3) {
+    FlatEnds f;
+    f.start = float4(0.0f);
+    f.end = float4(0.0f);
+    f.valid = true;
+    float startRadius = 0.0f, endRadius = 0.0f;
+    if ((capFlags & LINE_CAP_FLAT_START) != 0u) {
+        makeFlatEnd(first, s1, s2, s3, cutRadius, view, rad_ndc, f.start, startRadius, f.valid);
+    }
+    if ((capFlags & LINE_CAP_FLAT_END) != 0u) {
+        makeFlatEnd(last, e1, e2, e3, cutRadius, view, rad_ndc, f.end, endRadius, f.valid);
+    }
+    f.radius = float2(startRadius, endRadius);
+    return f;
+}
+
+[[clang::always_inline]]
+inline void writeFlatEnds(device LinearSegScreenSpace& o, FlatEnds f) {
+    o.flatStart = f.start;
+    o.flatEnd = f.end;
+    o.flatEndRadius = f.radius;
+}
+
+// Coverage of p by the line side of a flat end: 1 inside, 0 beyond, 0.5 exactly on the line
+// through the end point (anti-aliased over +-aa, like the sides at the half width). Only
+// within `radius` of the end point; elsewhere, and with radius 0, 1.
+[[clang::always_inline]]
+inline float flatEndCoverage(float2 p, float4 end, float radius, float aa) {
+    if (radius <= 0.0f) return 1.0f;
+    const float2 d = p - end.xy;
+    if (dot(d, d) > radius * radius) return 1.0f;
+    return smoothstep(aa, -aa, dot(d, end.zw));
+}
+
+// True when no sample within `spread` of p can be covered next to this flat end: p is beyond
+// it by more than the anti-aliasing plus spread, and that far inside the cut region.
+[[clang::always_inline]]
+inline bool isPastFlatEnd(float2 p, float4 end, float radius, float aa, float spread) {
+    if (radius <= 0.0f) return false;
+    const float2 d = p - end.xy;
+    return dot(d, end.zw) > aa + spread && length(d) + spread <= radius;
+}
+
 [[clang::always_inline]]
 inline uint estimateN_quadratic(float4 p0c, float4 p1c, float4 p2c, float2 view, float tolPx) {
     float2 s0 = clipToScreen(p0c, view);
@@ -340,6 +441,7 @@ inline void emitJoinDisk(float2 centerSS, float rad, float2 view,
     outSegs[outIdx].aaPx = 0.0f; // NOTE: AA handled by the main shader band
     outSegs[outIdx].bboxMinSS = mn;
     outSegs[outIdx].bboxMaxSS = mx;
+    outSegs[outIdx].flatEndRadius = float2(0.0f);   // a joint: nothing cut
 
     uint bx0,by0,bx1,by1; binRange(mn, mx, view, bx0,by0,bx1,by1);
     for (uint by = by0; by <= by1; ++by)
@@ -582,6 +684,7 @@ kernel void transformAndBinLinear(
     // Project endpoints into clip space
     float4 p0c = MVP * S.p0_world;
     float4 p1c = MVP * S.p1_world;
+    const float4 lineStartClip = p0c, lineEndClip = p1c;
 
     // Colour, width and camera distance of each end; clipping moves them along with the ends.
     const float invFar = invFarDistance(S.colorParams);
@@ -593,6 +696,14 @@ kernel void transformAndBinLinear(
     float radMax = max(S.halfWidthStartPx, S.halfWidthEndPx) + U.antiAliasPx + max(U.bandFieldMaxOffsetPx, 0.0f);
     float2 view = float2(U.viewWidth, U.viewHeight);
     float2 rad_ndc = radMax * 2.0 / view;
+
+    // Flat ends, from the line's own (unclipped) ends. A flat-ended line seen end-on is a point
+    // on screen with no direction to cut square to: nothing is drawn (a round one is a dot).
+    const FlatEnds flatEnds = makeFlatEnds(S.capFlags, max(S.halfWidthStartPx, S.halfWidthEndPx) + U.antiAliasPx,
+                                           view, rad_ndc,
+                                           lineStartClip, lineEndClip, lineEndClip, lineEndClip,
+                                           lineEndClip, lineStartClip, lineStartClip, lineStartClip);
+    if (!flatEnds.valid) return;
 
     if (!liangBarskyClip(p0c, p1c, a0, a1, rad_ndc)) {
         return;
@@ -646,6 +757,7 @@ kernel void transformAndBinLinear(
         outSegs[idx].pathID  = S.pathID;
         outSegs[idx].segIndex = 0;
         outSegs[idx].totalSegs = 1;
+        writeFlatEnds(outSegs[idx], flatEnds);
 
         emitted = true;
     };
@@ -775,6 +887,13 @@ kernel void transformAndBinQuadratic(
     const float2 rad_ndc = float2( (2.0f * rad) / max(view.x, 1.0f),
                                   (2.0f * rad) / max(view.y, 1.0f) );
 
+    // Flat ends of the whole curve, given to every piece (see FlatEnds).
+    const FlatEnds flatEnds = makeFlatEnds(S.capFlags, max(S.halfWidthStartPx, S.halfWidthEndPx) + U.antiAliasPx,
+                                           view, rad_ndc,
+                                           p0c, p1c, p2c, p2c,
+                                           p2c, p1c, p0c, p0c);
+    if (!flatEnds.valid) return;
+
     float t = 0.0f;
 
     // Camera distance of the control points; the curve's distance is their Bezier blend.
@@ -849,6 +968,7 @@ kernel void transformAndBinQuadratic(
                     outSegs[outIdx].pathID = S.pathID;
                     outSegs[outIdx].segIndex = i;
                     outSegs[outIdx].totalSegs = N;
+                    writeFlatEnds(outSegs[outIdx], flatEnds);
 
                     uint bx0, by0, bx1, by1;
                     binRange(mn, mx, view, bx0, by0, bx1, by1);
@@ -920,6 +1040,13 @@ kernel void transformAndBinCubic(
 
     // Bin grid invariants
     const uint   BIN_COLS   = (uint)((view.x + BIN_SIZE - 1) / BIN_SIZE);
+
+    // Flat ends of the whole curve, given to every piece (see FlatEnds).
+    const FlatEnds flatEnds = makeFlatEnds(S.capFlags, max(S.halfWidthStartPx, S.halfWidthEndPx) + U.antiAliasPx,
+                                           view, rad_ndc,
+                                           p0c, p1c, p2c, p3c,
+                                           p3c, p2c, p1c, p0c);
+    if (!flatEnds.valid) return;
 
     // March in clip space; clip each linear step with Liang–Barsky (expanded)
     float t  = 0.0f;
@@ -997,8 +1124,7 @@ kernel void transformAndBinCubic(
                     outSegs[outIdx].pathID = S.pathID;
                     outSegs[outIdx].segIndex = i;
                     outSegs[outIdx].totalSegs = N;
-
-
+                    writeFlatEnds(outSegs[outIdx], flatEnds);
 
                     uint bx0, by0, bx1, by1;
                     binRange(mn, mx, view, bx0, by0, bx1, by1);
@@ -1060,6 +1186,7 @@ struct PathFragment {
 
     uint colorMode;          // LINE_COLOR_MODE_*
     float distanceColorT;    // camera-distance blend factor at this pixel (CAMERA_DISTANCE mode)
+    uint segIndex;           // the piece in `segs` (its line's flat ends are read from it)
 };
 
 // Blend factor from near (0) to far (1) colour for u = view depth / far distance: a logistic
@@ -1230,6 +1357,11 @@ kernel void drawLines(
     threadgroup float2 tgDistanceOverW[KMAX_PER_BIN];    // (distance0 / w0, distance1 / w1)
     threadgroup float2 tgDistanceSigmoid[KMAX_PER_BIN];  // (steepness, offset)
 
+    threadgroup uint   tgSegIndex[KMAX_PER_BIN];
+    threadgroup float4 tgFlatStart[KMAX_PER_BIN];
+    threadgroup float4 tgFlatEnd[KMAX_PER_BIN];
+    threadgroup float2 tgFlatEndRadius[KMAX_PER_BIN];
+
     PathFragment pathFragments[K_BUFFER_SIZE];
     for (uint i = 0; i < K_BUFFER_SIZE; ++i) {
         pathFragments[i].depth = FLT_MAX;
@@ -1292,6 +1424,10 @@ kernel void drawLines(
             tgColorMode[i] = S->colorParams.mode;
             tgDistanceOverW[i] = float2(S->distance0 * inv_w0, S->distance1 * inv_w1);
             tgDistanceSigmoid[i] = float2(S->colorParams.steepness, S->colorParams.offset);
+            tgSegIndex[i] = idx;
+            tgFlatStart[i] = S->flatStart;
+            tgFlatEnd[i] = S->flatEnd;
+            tgFlatEndRadius[i] = S->flatEndRadius;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -1323,6 +1459,12 @@ kernel void drawLines(
 
             float d2 = dot(dvec, dvec);
             if(d2 > tgR2[i]) continue;
+
+            // Past a flat end of its line (also for the colour-dispersion samples around p).
+            const float2 flatR = tgFlatEndRadius[i];
+            if (any(flatR > 0.0f)
+                && (isPastFlatEnd(p, tgFlatStart[i], flatR.x, tgAA[i], absBandDispersionPx)
+                    || isPastFlatEnd(p, tgFlatEnd[i], flatR.y, tgAA[i], absBandDispersionPx))) continue;
 
             float inv_w = mix(tgInvW0[i], tgInvW1[i], tLine);
             float z_over_w = mix(tgZ_over_W0[i], tgZ_over_W1[i], tLine);
@@ -1379,7 +1521,8 @@ kernel void drawLines(
                                 tgAA[i],
                                 tgNoiseFloor[i],
                                 colorMode,
-                                distanceColorT
+                                distanceColorT,
+                                tgSegIndex[i]
                             };
                             inserted = true;
                             break;
@@ -1400,7 +1543,8 @@ kernel void drawLines(
                             tgAA[i],
                             tgNoiseFloor[i],
                             colorMode,
-                            distanceColorT
+                            distanceColorT,
+                            tgSegIndex[i]
                         };
                     }
                 }
@@ -1435,9 +1579,18 @@ kernel void drawLines(
 
         PathFragment pf = pathFragments[i];
 
+        // The flat ends of this fragment's line cut every sample square to the line.
+        device const LinearSegScreenSpace& piece = segs[pf.segIndex];
+        const float4 flatStart = piece.flatStart;
+        const float4 flatEnd = piece.flatEnd;
+        const float2 flatR = piece.flatEndRadius;
+        auto flatCoverage = [&](float2 q) {
+            return flatEndCoverage(q, flatStart, flatR.x, pf.aa) * flatEndCoverage(q, flatEnd, flatR.y, pf.aa);
+        };
+
         float baseTLine = 0.0f;
         float r = 0.0f;
-        float baseAlpha = lineAlphaAtPoint(p, pf, baseTLine, r);
+        float baseAlpha = lineAlphaAtPoint(p, pf, baseTLine, r) * flatCoverage(p);
         // Camera-distance mode blends near/far colour by depth instead of position on the line.
         const bool distanceColored = pf.colorMode == LINE_COLOR_MODE_CAMERA_DISTANCE;
         float4 fragmentColor = mix(pf.colorStart, pf.colorEnd, distanceColored ? pf.distanceColorT : baseTLine);
@@ -1461,7 +1614,7 @@ kernel void drawLines(
                 float2 tapP = p + dispersionDir * (spectralOffset * bandDispersionPx);
                 float tapTLine = 0.0f;
                 float tapR = 0.0f;
-                float tapAlpha = lineAlphaAtPoint(tapP, pf, tapTLine, tapR);
+                float tapAlpha = lineAlphaAtPoint(tapP, pf, tapTLine, tapR) * flatCoverage(tapP);
                 if (tapAlpha <= 0.0f) continue;
 
                 float4 tapSource = mix(pf.colorStart, pf.colorEnd, distanceColored ? pf.distanceColorT : tapTLine);

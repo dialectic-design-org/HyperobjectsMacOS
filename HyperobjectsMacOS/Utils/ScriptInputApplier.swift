@@ -226,6 +226,8 @@ enum ScriptInputApplier {
                         steepness: Float(scriptLine.distanceSteepness),
                         offset: Float(scriptLine.distanceOffset)
                     )
+                    newLine.lineCapStart = LineCap(rawValue: scriptLine.lineCapStart) ?? .round
+                    newLine.lineCapEnd = LineCap(rawValue: scriptLine.lineCapEnd) ?? .round
                     newLines.append(newLine)
                 }
                 input.value = newLines

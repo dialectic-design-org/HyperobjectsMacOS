@@ -581,7 +581,8 @@ class MetalRenderer {
                             noiseFloor: lineGeometry.noiseFloor,
                             colorStartCenter: colors.start,
                             colorEndCenter: colors.end,
-                            colorParams: colors.params
+                            colorParams: colors.params,
+                            capFlags: lineGeometry.shaderCapFlags
                         )
                         
                         quadraticLinesIndex += 1
@@ -602,7 +603,8 @@ class MetalRenderer {
                             noiseFloor: lineGeometry.noiseFloor,
                             colorStartCenter: colors.start,
                             colorEndCenter: colors.end,
-                            colorParams: colors.params
+                            colorParams: colors.params,
+                            capFlags: lineGeometry.shaderCapFlags
                         )
                         
                         cubicLinesIndex += 1

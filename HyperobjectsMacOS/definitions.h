@@ -130,6 +130,11 @@ struct LineColorParams {
     float offset;
 };
 
+/// Which ends of a line are flat (LineCap.flat in Line.swift; bits of capFlags). An end without
+/// its bit is round. A flat end is cut square to the line exactly at its end point on screen.
+#define LINE_CAP_FLAT_START 1u
+#define LINE_CAP_FLAT_END   2u
+
 struct LinearSeg3D {
     int pathID;
     vector_float4 p0_world;
@@ -155,6 +160,7 @@ struct LinearSeg3D {
     vector_float2 transEndRight;
 
     struct LineColorParams colorParams;
+    uint32_t capFlags;          // LINE_CAP_FLAT_*
 };
 
 struct QuadraticSeg3D {
@@ -171,6 +177,7 @@ struct QuadraticSeg3D {
     vector_float4 colorEndCenter;
 
     struct LineColorParams colorParams;
+    uint32_t capFlags;          // LINE_CAP_FLAT_*
 };
 
 struct CubicSeg3D {
@@ -188,6 +195,7 @@ struct CubicSeg3D {
     vector_float4 colorEndCenter;
 
     struct LineColorParams colorParams;
+    uint32_t capFlags;          // LINE_CAP_FLAT_*
 };
 
 struct LinearSegScreenSpace {
@@ -217,6 +225,16 @@ struct LinearSegScreenSpace {
     /// Planar view depth of each end divided by colorParams.farDistance (CAMERA_DISTANCE mode).
     float distance0;
     float distance1;
+
+    /// The flat ends of the line this piece belongs to, the same for every piece of the line
+    /// (a piece's own ends can be clipped or turned around). xy: the end point on screen (px,
+    /// not clamped to the view); zw: unit direction pointing away from the line. Every piece is
+    /// cut beyond a flat end, within flatEndRadius of its end point (flatEndCoverage in
+    /// Shaders.metal).
+    vector_float4 flatStart;
+    vector_float4 flatEnd;
+    /// (start, end). 0: nothing to cut (a round end, or an end off screen or behind the camera).
+    vector_float2 flatEndRadius;
 };
 
 

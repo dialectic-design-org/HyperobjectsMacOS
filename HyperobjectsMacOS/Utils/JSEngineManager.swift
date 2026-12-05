@@ -27,6 +27,9 @@ struct LineStateValue: Equatable {
     var farDistance = Double(LineDistanceColoring().farDistance)
     var distanceSteepness = Double(LineDistanceColoring().steepness)
     var distanceOffset = Double(LineDistanceColoring().offset)
+    /// `LineCap` raw values (JS `Line`: lineCapStart, lineCapEnd).
+    var lineCapStart: String = LineCap.round.rawValue
+    var lineCapEnd: String = LineCap.round.rawValue
 
     /// A colour from a script: [r, g, b] / [r, g, b, a] or {x, y, z, w}.
     static func color(fromJSON value: Any?) -> SIMD4<Double>? {
@@ -48,6 +51,12 @@ struct LineStateValue: Equatable {
         if let v = dict["farDistance"] as? Double { farDistance = v }
         if let v = dict["distanceSteepness"] as? Double { distanceSteepness = v }
         if let v = dict["distanceOffset"] as? Double { distanceOffset = v }
+    }
+
+    /// Reads the line-cap keys of a script line dictionary; missing keys stay round.
+    mutating func readLineCaps(from dict: [String: Any]) {
+        if let cap = dict["lineCapStart"] as? String { lineCapStart = cap }
+        if let cap = dict["lineCapEnd"] as? String { lineCapEnd = cap }
     }
 }
 
@@ -102,7 +111,9 @@ extension StateValue {
                     "farColor": ["x": l.farColor.x, "y": l.farColor.y, "z": l.farColor.z, "w": l.farColor.w],
                     "farDistance": l.farDistance,
                     "distanceSteepness": l.distanceSteepness,
-                    "distanceOffset": l.distanceOffset
+                    "distanceOffset": l.distanceOffset,
+                    "lineCapStart": l.lineCapStart,
+                    "lineCapEnd": l.lineCapEnd
                 ]
             }
         }
@@ -219,6 +230,7 @@ extension StateValue {
                         colorEnd: SIMD4<Double>(colorEnd)
                     )
                     segment.readColorMode(from: lineDict)
+                    segment.readLineCaps(from: lineDict)
                     segments.append(segment)
                 }
                 if isLineSegments {
@@ -846,6 +858,8 @@ extension StateValue {
                 segObj?.setValue(seg.farDistance, forProperty: "farDistance")
                 segObj?.setValue(seg.distanceSteepness, forProperty: "distanceSteepness")
                 segObj?.setValue(seg.distanceOffset, forProperty: "distanceOffset")
+                segObj?.setValue(seg.lineCapStart, forProperty: "lineCapStart")
+                segObj?.setValue(seg.lineCapEnd, forProperty: "lineCapEnd")
                 
                 arr?.setValue(segObj, at: i)
             }

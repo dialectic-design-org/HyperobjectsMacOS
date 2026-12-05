@@ -52,7 +52,8 @@ func createShaderLinearSeg(
         colorEndRight: colorEndCenter,
         transEndLeft: SIMD2<Float>(0.5, 0.25),
         transEndRight: SIMD2<Float>(0.5, 0.25),
-        colorParams: colorParams
+        colorParams: colorParams,
+        capFlags: line.shaderCapFlags
     )
 }
 

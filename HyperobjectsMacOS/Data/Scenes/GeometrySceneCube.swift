@@ -26,6 +26,16 @@ func makeCubeSceneInputs() -> [SceneInput] {
             SceneInput(name: "LineWidth delay", type: .float, value: 0.0, range: 0.0...3.0),
             SceneInput(name: "LineWidth Outer Loop delay", type: .float, value: 0.0, range: 0.0...3.0),
             SceneInput(name: "LineWidth Inner Loop delay", type: .float, value: 0.0, range: 0.0...3.0),
+            // Both ends of every edge line (LineCap raw values). One setting for the cube: an
+            // edge's start and end follow the face it is built from, not anything visible.
+            SceneInput(name: "Line cap",
+                       type: .string,
+                       value: LineCap.round.rawValue,
+                       presetValues: [
+                        "Round": LineCap.round.rawValue,
+                        "Flat": LineCap.flat.rawValue
+                       ]
+                      ),
 
             SceneInput(name: "Line Length", type: .float, value: 1.0, range: 0.0...3.0),
             SceneInput(name: "Line Length delay", type: .float, value: 0.0, range: 0.0...0.3),

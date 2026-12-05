@@ -193,6 +193,11 @@ class Line {
         this.farDistance = 10;
         this.distanceSteepness = 6;
         this.distanceOffset = 0.5;
+
+        // 'round': a half disc around the end point. 'flat': cut square to the line exactly at
+        // the end point. Per end: lines that together form a path stay round where they meet.
+        this.lineCapStart = 'round';
+        this.lineCapEnd = 'round';
     }
 
     // Applies a 4x4 transform matrix to both points
@@ -213,10 +218,23 @@ class Line {
         return this;
     }
 
+    // Sets the line caps: setLineCaps('flat') for both ends, setLineCaps('flat', 'round') per end.
+    // Chainable.
+    setLineCaps(start, end = start) {
+        this.lineCapStart = start;
+        this.lineCapEnd = end;
+        return this;
+    }
+
     // Returns a JSON representation of the path
     toJSON() {
         if (this.colorMode !== 'endpointGradient' && this.colorMode !== 'cameraDistance') {
             throw new Error('Line colorMode must be "endpointGradient" or "cameraDistance", not "' + this.colorMode + '"');
+        }
+        for (const [name, cap] of [['lineCapStart', this.lineCapStart], ['lineCapEnd', this.lineCapEnd]]) {
+            if (cap !== 'round' && cap !== 'flat') {
+                throw new Error('Line ' + name + ' must be "round" or "flat", not "' + cap + '"');
+            }
         }
         return {
             start: {
@@ -238,7 +256,9 @@ class Line {
             farColor: this.farColor,
             farDistance: this.farDistance,
             distanceSteepness: this.distanceSteepness,
-            distanceOffset: this.distanceOffset
+            distanceOffset: this.distanceOffset,
+            lineCapStart: this.lineCapStart,
+            lineCapEnd: this.lineCapEnd
         };
     }
 }
